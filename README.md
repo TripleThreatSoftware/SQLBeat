@@ -16,6 +16,7 @@ A product of TTS LLC. https://www.sqlbeat.com
 | `databases/Weblogs/` | IIS/Apache weblog import, web farm and URL monitoring |
 | `jobs/` | The base SQL Agent jobs. Further jobs are created automatically (see below). |
 | `shared/` | Scripts SQLBeat runs against monitored servers (`.sql` via OSQL/sqlcmd, `.ps1` for WMI, event logs, AD) |
+| `install/` | `Install-SQLBeat.ps1` for new installations; `upgrades/` holds scripts that bring an existing installation up to date |
 
 Each database folder has `database.sql` plus one file per object under `tables/`,
 `procedures/`, `functions/`, `views/`, `triggers/` and `assemblies/`.
@@ -79,6 +80,38 @@ neither is part of SQLBeat any more. The rest of its steps still apply:
 10. **First alert recipient and rule:** a row in `userEmails` and one in `messageRules`.
 11. **First monitored server:** add it to `dm_servers` with its credentials and group, then confirm data
     is arriving and alert email is delivered.
+
+## Bot detection
+
+The Weblogs reports count people separately from bots. Whether traffic is human is decided two
+ways, and kept current by the **Monitor - Weblogs - Bot Detection** job (daily, 3:40am):
+
+- **By user agent.** `dm_userAgent.isHuman` comes from the rules in `dm_userAgentRule`: named
+  search, AI, social, SEO and monitoring bots, HTTP libraries, headless browsers, scanners,
+  browsers years out of date, and non-browser clients. Every user agent is revisited daily
+  (`pr_userAgents_reclassify`), so a new rule also catches old traffic. Add your own rules with
+  `isSeed = 0`; a `human` rule overrides everything else.
+- **By address.** `dm_clientIP.isBlocked` marks addresses whose traffic is not human. Each
+  address is classified by network (`pr_clientIP_classify`) using the lists in
+  `dm_ipListSource`, downloaded daily: the published crawler ranges of Google, Bing, Apple,
+  DuckDuckGo, OpenAI, Anthropic, Perplexity and Common Crawl; iCloud Private Relay; AWS, Google
+  Cloud, Azure, Oracle, DigitalOcean and Linode; and the free IPtoASN database for everything
+  else. Datacenter addresses are not human. Addresses caught misbehaving
+  (`pr_maintainIPBlockList`, every few minutes from **Monitor - Malicious activity**), including
+  anything claiming to be a verified bot from outside its operator's list, are blocked; verified
+  bots never are, and the block list isn't changed at all while any of their lists is missing; residential and mobile ones are unblocked after 30 clean
+  days, because those addresses pass to new people.
+
+Downloads run `shared/Get-IPList.ps1` through `xp_cmdshell`, so the SQL Server needs outbound
+HTTPS. Settings are in `Notification..dm_settings` under `Bot Detection - ...`; add your own
+addresses to the allow list with `exec Weblogs..pr_ipList_addManual 'Allow list', '203.0.113.10'`.
+Existing installations: run `install/upgrades/2026-12-16 Bot detection.sql`.
+
+To see what a run would change before it changes anything, preview the two steps that flag and
+block: `exec Weblogs..pr_userAgents_reclassify @bPreview = 1` lists the user agents that would
+become malicious or bots, with the rule behind each, and
+`exec Notification..pr_maintainIPBlockList @bPreview = 1` lists the addresses that would be
+newly blocked, stay blocked, or leave the list.
 
 ## License
 

@@ -9,7 +9,8 @@
       2. Enables xp_cmdshell, Agent XPs, Ole Automation Procedures and CLR
       3. Creates the Audit, Configuration, Notification and Weblogs databases
       4. Creates every table, function, view, procedure, trigger and assembly
-      5. Writes SQLBeat's settings (SMTP, email, shared folder, partition paths)
+      5. Writes SQLBeat's settings (SMTP, email, shared folder, partition paths) and seeds the
+         bot detection rules and IP list sources
       6. Copies the shared scripts to the shared folder (and can create the share)
       7. Creates the base SQL Agent jobs
       8. Creates a server group, whose trigger creates the per-group monitoring jobs
@@ -323,6 +324,13 @@ if ($PSCmdlet.ShouldProcess('Notification.dbo.dm_settings', 'Write settings')) {
     $smtpPass = if ($SmtpCredential) { $SmtpCredential.GetNetworkCredential().Password } else { '' }
     Invoke-Sql -Database Notification -Parameters @{ s = $SmtpServer; p = $SmtpPort; u = $smtpUser; w = $smtpPass; ssl = [bool]$SmtpSsl } `
         'exec pr_setSMTPConfiguration @s, @p, @u, @w, @ssl' | Out-Null
+}
+
+# Bot detection reference data: user agent rules, the published IP lists to download, known
+# network types. The "Monitor - Weblogs - Bot Detection" job refreshes the lists daily.
+Write-Step 'Seeding bot detection rules and IP list sources'
+if ($PSCmdlet.ShouldProcess('Weblogs bot detection tables', 'Seed')) {
+    Invoke-Sql -Database Weblogs 'exec dbo.pr_botDetection_seed' | Out-Null
 }
 
 # ---------------------------------------------------------------- 6. shared folder

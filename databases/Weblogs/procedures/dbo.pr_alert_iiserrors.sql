@@ -46,13 +46,15 @@ begin
 		into #results
 		from #errors a
 		join dm_userAgent b (nolock) on a.ukey_useragent = b.ukey
-			and (b.isHuman = 1 or b.useragent like '%bingbot%' or b.useragent like '%google%')
+		left outer join dm_clientIP ip (nolock) on a.ukey_clientIP = ip.ukey
 		join dm_uristem c (nolock) on a.ukey_uriStem = c.ukey
 			and not uriStem like '/manage/%'
 
 		join dm_sites d (nolock) on a.ukey_site = d.ukey
 
-		where not (sitename = 'AppSecure' and uristem = '/')
+		-- people, and the real Googlebot and Bingbot (verified by their published address lists, not just the name)
+		where (b.isHuman = 1 or (b.claimsFamily in ('Google', 'Bing') and b.claimsFamily = ip.ipListFamily))
+			and not (sitename = 'AppSecure' and uristem = '/')
 			and not siteName in ('SIMPLEDANCE', 'TRIPLETHREATSOFTWARE', 'AppHome', 'SQLBEAT')
 			and not c.uriStem in ('/favicon.ico')
 			and not c.uriStem like '%/images/parts/%'

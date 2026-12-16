@@ -1,40 +1,20 @@
-/****** Object:  UserDefinedFunction [dbo].[fn_isHuman]    Script Date: 11/6/2026 9:48:28 AM ******/
+-- ================================================================================================
+-- Weblogs.dbo.fn_isHuman
+--
+-- 1 if a user agent looks like a person, 0 if a bot. The rules live in dm_userAgentRule; see
+-- fn_classifyUserAgent. (Until December 2026 this function held a fixed list of patterns; those
+-- patterns are now rules, seeded by pr_botDetection_seed.)
+--
+-- select dbo.fn_isHuman('Mozilla')
+-- ================================================================================================
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
 GO
-CREATE   function [dbo].[fn_isHuman](@cMachineType varchar(500))
+CREATE function [dbo].[fn_isHuman](@cMachineType varchar(2000))
 returns bit
 as
 begin
-	declare @lReturnValue bit
-	set @lReturnValue = 1
-
-	if @cMachineType like '%bot%'
-		or @cMachineType like '%spider%'
-		or @cMachineType like '%linkwalker%'
-		or @cMachineType like '%archiver%'
-		or @cMachineType like '%crawl%'
-		or @cMachineType like '%seeker%'
-		or @cMachineType like '%bigbrother%'
-		or @cMachineType like '%gomezagent%'
-		or @cMachineType like '%index%'
-		or @cMachineType like '%slurp%'
-		or @cMachineType like '%ask.com%'
-		or @cMachineType like '%ocelli%'
-		or @cMachineType like '%wget%'
-		or @cMachineType like '%hobbit%'
-		or @cMachineType like '%python%'
-		or @cMachineType like '%curl%'
-		or @cMachineType like '%search%'
-		or @cMachineType like '%java%'
-		or @cMachineType like '%RPT-HTTPClient%'
-		or @cMachineType like '%internal+zero-knowledge+agent%'
-		or @cMachineType = ''
-		or @cMachineType = '-'
-		set @lReturnValue = 0
-
-	return @lReturnValue
+	return (select top 1 isHuman from dbo.fn_classifyUserAgent(@cMachineType))
 end
--- select dbo.fn_isHuman('Mozilla')
 GO

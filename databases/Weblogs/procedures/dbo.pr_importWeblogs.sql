@@ -1084,8 +1084,9 @@ begin
 				into #newIPs
 				from #fact_weblogs_stage
 
-			insert into dm_clientIP (clientIP)
-			select a.clientIP
+			-- networkType and blocking are worked out daily by pr_clientIP_classify
+			insert into dm_clientIP (clientIP, ipBinary)
+			select a.clientIP, dbo.fn_ipToBinary(a.clientIP)
 				from #newIPs a
 				left outer join dm_clientIP b (nolock) on a.clientIP = b.clientIP
 				where b.ukey is null
@@ -1115,26 +1116,20 @@ begin
 				into #allAgents
 				from #fact_weblogs_stage
 
-			insert into dm_userAgent (userAgent, isHuman, browsername, serviceName, osName, isMalicious)
+			-- isHuman, isMalicious and the bot columns come from the rules in dm_userAgentRule
+			-- (fn_classifyUserAgent); pr_userAgents_reclassify revisits them daily as rules change
+			insert into dm_userAgent (userAgent, isHuman, browsername, serviceName, osName, isMalicious,
+				botCategory, botName, claimsFamily, ukey_rule, classifiedDate)
 			select a.userAgent,
-				dbo.fn_isHuman(a.userAgent) as isHuman,
+				c.isHuman,
 				dbo.fn_decodeUserAgent_browser(a.userAgent) as browserName,
 				dbo.fn_decodeUserAgent_service(a.userAgent) as serviceName,
 				dbo.fn_decodeUserAgent_os(a.userAgent) as osName,
-				case
-					when (a.userAgent like '%bot%' or a.useragent like '%service%' or a.useragent like '%crawl%' or a.useragent like '%python%' or a.useragent like '%curl%')
-						and not a.userAgent like '%googlebot%'
-						and not a.useragent like '%bingbot%'
-						and not a.useragent like '%hetrix%'
-						and not a.useragent like '%ItchyCody%'
-						and not a.useragent like '%duckduckbot%'
-						and not a.useragent like '%adsbot-google%'
-						and not a.useragent like '%google-adwords%'
-						then 1
-					else 0
-					end
+				c.isMalicious,
+				c.botCategory, c.botName, c.claimsFamily, c.ukey_rule, getdate()
 				from #allAgents a
 				left outer join dm_userAgent b on a.userAgent = b.userAgent
+				cross apply dbo.fn_classifyUserAgent(a.userAgent) c
 				where b.userAgent is null
 
 			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dm_userAgent rows added (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)

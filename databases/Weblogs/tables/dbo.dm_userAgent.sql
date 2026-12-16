@@ -2,6 +2,17 @@
 -- Weblogs.dbo.dm_userAgent
 --
 -- A dimension table holding the USERAGENT values observed by SQLBeat in the .LOG files
+--
+-- isHuman, isMalicious and the bot columns are set by fn_classifyUserAgent when a user agent is
+-- first seen, and revisited daily by pr_userAgents_reclassify as the rules in dm_userAgentRule
+-- change: a user agent newly identified as a bot has isHuman set to 0.
+--
+--   botCategory     search, ai, fetcher, social, seo, monitoring, library, headless, scanner,
+--                   archive, generic, outdated, empty...
+--   botName         the bot, where known
+--   claimsFamily    the operator a verifiable bot claims to be; pr_maintainIPBlockList blocks
+--                   addresses using the name that are not on that operator's published list
+--   ukey_rule       the dm_userAgentRule row that decided it
 -- ================================================================================================
 /****** Object:  Table [dbo].[dm_userAgent]    Script Date: 11/6/2026 9:48:28 AM ******/
 SET ANSI_NULLS ON
@@ -16,7 +27,12 @@ CREATE TABLE [dbo].[dm_userAgent](
 	[browserName] [varchar](8000) NULL,
 	[serviceName] [varchar](8000) NULL,
 	[osName] [varchar](8000) NULL,
-	[isMalicious] [bit] NULL
+	[isMalicious] [bit] NULL,
+	[botCategory] [varchar](30) NULL,
+	[botName] [varchar](100) NULL,
+	[claimsFamily] [varchar](50) NULL,
+	[ukey_rule] [int] NULL,
+	[classifiedDate] [datetime] NULL
 ) ON [PRIMARY]
 GO
 /****** Object:  Index [ix_useragent_ukey]    Script Date: 11/6/2026 9:48:28 AM ******/

@@ -8,6 +8,7 @@ CREATE TABLE [dbo].[maliciousIPs](
 	[minYMD] [datetime] NULL,
 	[maxYMD] [datetime] NULL,
 	[example1] [varchar](8000) NULL,
-	[example2] [varchar](8000) NULL
+	[example2] [varchar](8000) NULL,
+	[reason] [varchar](30) NULL
 ) ON [PRIMARY]
 GO
