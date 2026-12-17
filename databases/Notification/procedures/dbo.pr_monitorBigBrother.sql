@@ -428,9 +428,11 @@ begin
 		-- insert into hist_monitorBigBrother (stepName) values ('Records inserted into processLog')
 	end
 
-	if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'scheduler')
+	-- The 2010 Scheduler database kept its own job tables (scheduler.dbo.jobs). SQL Free Agent, which has
+	-- replaced it, keeps jobs in msdb like SQL Server Agent, so it takes the msdb branch below.
+	if object_id('scheduler.dbo.jobs') is not null
 	begin
-		--print 'Here we use the Free Agent database'
+		--print 'Here we use the 2010 Scheduler database'
 
 		-- drop table #jobStarting
 		select
@@ -658,9 +660,15 @@ begin
 		drop table #jobInstances
 
 		begin try
-			insert into #runningJobs_temp (job_id, last_run_date, last_run_time, next_run_date, next_run_time, next_run_schedule_id, requested_to_run,
-				request_source, request_source_id, running, current_step, current_retry_attempt, state)
-			exec master.dbo.xp_sqlagent_enum_jobs 1, ''
+			-- SQL Server Express has no SQL Server Agent; SQL Free Agent's pr_enumJobs returns the same columns
+			if convert(int, serverproperty('EngineEdition')) = 4
+				insert into #runningJobs_temp (job_id, last_run_date, last_run_time, next_run_date, next_run_time, next_run_schedule_id, requested_to_run,
+					request_source, request_source_id, running, current_step, current_retry_attempt, state)
+				exec Scheduler.dbo.pr_enumJobs 1, ''
+			else
+				insert into #runningJobs_temp (job_id, last_run_date, last_run_time, next_run_date, next_run_time, next_run_schedule_id, requested_to_run,
+					request_source, request_source_id, running, current_step, current_retry_attempt, state)
+				exec master.dbo.xp_sqlagent_enum_jobs 1, ''
 		end try
 		begin catch
 
@@ -1064,8 +1072,13 @@ begin
 					1)
 			end
 
-			if not exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'scheduler')
-				exec msdb..sp_stop_job @job_name = @cThisJob
+			if object_id('scheduler.dbo.jobs') is null	-- not the 2010 Scheduler database
+			begin
+				if convert(int, serverproperty('EngineEdition')) = 4	-- Express: SQL Free Agent
+					exec Scheduler.dbo.sp_stop_job @job_name = @cThisJob
+				else
+					exec msdb..sp_stop_job @job_name = @cThisJob
+			end
 			else
 			begin
 				set @nUkeyJob = (select top 1 ukey from scheduler.dbo.jobs where jobName = @cThisJob)
@@ -1863,8 +1876,13 @@ begin
 					and minutesStuck > 60
 				order by jobName
 
-			if not exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'scheduler')
-				exec msdb..sp_stop_job @job_name = @cThisJob
+			if object_id('scheduler.dbo.jobs') is null	-- not the 2010 Scheduler database
+			begin
+				if convert(int, serverproperty('EngineEdition')) = 4	-- Express: SQL Free Agent
+					exec Scheduler.dbo.sp_stop_job @job_name = @cThisJob
+				else
+					exec msdb..sp_stop_job @job_name = @cThisJob
+			end
 			else
 			begin
 				set @nUkeyJob = (select top 1 ukey from scheduler.dbo.jobs where jobName = @cThisJob)
@@ -1950,8 +1968,13 @@ begin
 			where jobName > @cThisJob
 			order by jobName
 
-		if not exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'scheduler')
-			exec msdb..sp_stop_job @job_name = @cThisJob
+		if object_id('scheduler.dbo.jobs') is null	-- not the 2010 Scheduler database
+		begin
+			if convert(int, serverproperty('EngineEdition')) = 4	-- Express: SQL Free Agent
+				exec Scheduler.dbo.sp_stop_job @job_name = @cThisJob
+			else
+				exec msdb..sp_stop_job @job_name = @cThisJob
+		end
 		else
 		begin
 				set @nUkeyJob = (select top 1 ukey from scheduler.dbo.jobs where jobName = @cThisJob)

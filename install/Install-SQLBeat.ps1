@@ -5,25 +5,36 @@
 .DESCRIPTION
     Run on the server that will host SQLBeat, from a copy of the SQLBeat repository.
     The script:
-      1. Checks the instance (edition, SQL Agent, collation, existing SQLBeat databases)
-      2. Enables xp_cmdshell, Agent XPs, Ole Automation Procedures and CLR
+      1. Checks the instance (edition, the job agent, collation, existing SQLBeat databases)
+      2. Enables xp_cmdshell, Agent XPs (SQL Agent only), Ole Automation Procedures and CLR
       3. Creates the Audit, Configuration, Notification and Weblogs databases
       4. Creates every table, function, view, procedure, trigger and assembly
       5. Writes SQLBeat's settings (SMTP, email, shared folder, partition paths) and seeds the
          bot detection rules and IP list sources
       6. Copies the shared scripts to the shared folder (and can create the share)
-      7. Creates the base SQL Agent jobs
+      7. Creates the base jobs
       8. Creates a server group, whose trigger creates the per-group monitoring jobs
       9. Adds the first alert recipient and, optionally, the first monitored server
 
-    Two install paths are planned:
-      -JobAgent SqlAgent   SQL Server Standard edition or above (this script)
-      -JobAgent FreeAgent  SQL Server Express with SQL Free Agent (not available yet)
+    SQLBeat's jobs are ordinary SQL Server Agent jobs in msdb. Who runs them:
+      -JobAgent SqlAgent   SQL Server Agent: Standard edition or above
+      -JobAgent FreeAgent  SQL Free Agent: SQL Server Express, which has no SQL Server Agent.
+                           Install SQL Free Agent first (https://www.sqlfreeagent.com).
+      -JobAgent Auto       The default: FreeAgent on Express, SqlAgent on every other edition
+
+    On Express, each database is limited to 10 GB. SQLBeat keeps its largest data (web logs,
+    performance history) in monthly partition databases, which keeps each one smaller, but a
+    busy site can still reach the limit; watch the Weblogs databases' sizes.
 
 .EXAMPLE
     .\Install-SQLBeat.ps1 -SqlInstance SQLBEAT01 -AlertEmail dba@example.com -SmtpServer smtp.example.com `
         -SharedFolder D:\SQLBeat\Shared -SharedFolderUnc \\SQLBEAT01\SQLBeatShared -CreateShare `
         -FirstServer SQLPROD01 -FirstServerType 'SQL Server'
+
+.EXAMPLE
+    # SQL Server Express, after installing SQL Free Agent
+    .\Install-SQLBeat.ps1 -SqlInstance .\SQLEXPRESS -AlertEmail dba@example.com -SmtpServer smtp.example.com `
+        -SharedFolder D:\SQLBeat\Shared -CreateShare
 
 .NOTES
     SQLBeat is a product of TTS LLC. https://www.sqlbeat.com
@@ -36,8 +47,9 @@ param(
     # SQL login to install with. Omit to use Windows authentication.
     [pscredential]$SqlCredential,
 
-    [ValidateSet('SqlAgent', 'FreeAgent')]
-    [string]$JobAgent = 'SqlAgent',
+    # Who runs SQLBeat's jobs. Auto: SQL Free Agent on Express, SQL Server Agent otherwise.
+    [ValidateSet('Auto', 'SqlAgent', 'FreeAgent')]
+    [string]$JobAgent = 'Auto',
 
     # Where to put the database files. Omit to use the instance defaults.
     [string]$DataPath,
@@ -158,10 +170,6 @@ else
 # ---------------------------------------------------------------- 1. checks
 Write-Step "Checking $SqlInstance"
 
-if ($JobAgent -eq 'FreeAgent') {
-    throw "The SQL Server Express path (SQL Free Agent) is not available yet. See https://www.sqlfreeagent.com for news."
-}
-
 $info = Invoke-Sql @'
 select cast(serverproperty('ProductMajorVersion') as int) as major,
        cast(serverproperty('EngineEdition') as int) as engine,
@@ -173,14 +181,44 @@ select cast(serverproperty('ProductMajorVersion') as int) as major,
 $info = $info.Rows[0]
 Write-Host "SQL Server $($info.major) $($info.edition) on $($info.machine), collation $($info.collation)"
 
-if ($info.engine -eq 4) {
-    throw "This is SQL Server Express, which has no SQL Agent. Express will be supported through SQL Free Agent (-JobAgent FreeAgent), which is not available yet."
+$isExpress = ($info.engine -eq 4)
+if ($JobAgent -eq 'Auto') { $JobAgent = $(if ($isExpress) { 'FreeAgent' } else { 'SqlAgent' }) }
+if ($isExpress -and $JobAgent -eq 'SqlAgent') {
+    throw "This is SQL Server Express, which has no SQL Server Agent. Install SQL Free Agent (https://www.sqlfreeagent.com) and use -JobAgent FreeAgent."
+}
+if (-not $isExpress -and $JobAgent -eq 'FreeAgent') {
+    throw "This is $($info.edition), which includes SQL Server Agent. Use -JobAgent SqlAgent; SQL Free Agent is for Express."
 }
 if ($info.major -lt 11) { Write-Warning "SQL Server versions before 2012 have not been tested with this installer." }
 
-$agent = Invoke-Sql "select status_desc from sys.dm_server_services where servicename like 'SQL Server Agent%'"
-if ($agent.Rows.Count -and $agent.Rows[0].status_desc -ne 'Running') {
-    throw "SQL Server Agent is not running on $SqlInstance. Start it and set it to start automatically, then run the installer again."
+if ($JobAgent -eq 'SqlAgent') {
+    $agent = Invoke-Sql "select status_desc from sys.dm_server_services where servicename like 'SQL Server Agent%'"
+    if ($agent.Rows.Count -and $agent.Rows[0].status_desc -ne 'Running') {
+        throw "SQL Server Agent is not running on $SqlInstance. Start it and set it to start automatically, then run the installer again."
+    }
+}
+else {
+    # SQL Free Agent must already be installed: its Scheduler database, with Service Broker on,
+    # its startup procedure in master, and its stand-ins for the Agent-only procedures.
+    $faScheduler = Invoke-Sql "select count(*) from sys.databases where name = 'Scheduler' and is_broker_enabled = 1" -Scalar
+    $faStartup = Invoke-Sql "select count(*) from master.sys.procedures where name = 'pr_SQLFreeAgent_startup'" -Scalar
+    $faProcs = 0
+    if ($faScheduler -eq 1) {
+        # (a separate query: naming a database that doesn't exist fails the whole statement)
+        $faProcs = Invoke-Sql "select count(*) from Scheduler.sys.procedures where name in ('pr_enumJobs', 'sp_start_job', 'pr_sync')" -Scalar
+    }
+    if ($info.major -lt 13) { throw "SQL Free Agent needs SQL Server 2016 SP1 or later; this is version $($info.major)." }
+    if ($faScheduler -ne 1 -or $faStartup -ne 1 -or $faProcs -ne 3) {
+        throw @"
+SQL Free Agent is not installed on $SqlInstance, and SQL Server Express needs it to run SQLBeat's jobs.
+Install it first, then run this installer again:
+    git clone https://github.com/TripleThreatSoftware/SQLFreeAgent.git
+    sqlcmd -S $SqlInstance -E -i SQLFreeAgent\install\Scheduler.sql
+See https://www.sqlfreeagent.com/install.html
+"@
+    }
+    Write-Host "Jobs will run on SQL Free Agent"
+    Write-Warning "SQL Server Express limits each database to 10 GB. Watch the size of the Weblogs databases on busy sites."
 }
 if ($info.collation -notmatch '_CI_') { Write-Warning "SQLBeat expects a case-insensitive server collation; this instance uses $($info.collation)." }
 
@@ -197,14 +235,16 @@ if (-not $PartitionLogPath) { $PartitionLogPath = $(if ($LogPath) { $LogPath } e
 # ---------------------------------------------------------------- 2. server options
 Write-Step 'Setting server options'
 if ($PSCmdlet.ShouldProcess($SqlInstance, 'Enable xp_cmdshell, Agent XPs, Ole Automation Procedures, CLR')) {
-    Invoke-Sql @'
+    # Agent XPs only matters to SQL Server Agent; SQL Free Agent doesn't use it
+    $agentXps = $(if ($JobAgent -eq 'SqlAgent') { "exec sp_configure 'Agent XPs', 1;" } else { '' })
+    Invoke-Sql @"
 exec sp_configure 'show advanced options', 1; reconfigure;
 exec sp_configure 'xp_cmdshell', 1;
-exec sp_configure 'Agent XPs', 1;
+$agentXps
 exec sp_configure 'Ole Automation Procedures', 1;
 exec sp_configure 'clr enabled', 1;
 reconfigure;
-'@ | Out-Null
+"@ | Out-Null
 }
 
 # ---------------------------------------------------------------- 3. databases
@@ -393,13 +433,23 @@ if ($FirstServer -and $PSCmdlet.ShouldProcess($FirstServer, "Monitor as $FirstSe
     Invoke-Sql -Database Notification -Parameters $p 'exec pr_configureForType @s, @t, @g, @w, @su, @sp, @wu, @wp' | Out-Null
 }
 
+# SQL Free Agent picks up new jobs within a minute; sync now so they're scheduled straight away
+if ($JobAgent -eq 'FreeAgent' -and $PSCmdlet.ShouldProcess('SQL Free Agent', 'Schedule the new jobs')) {
+    Invoke-Sql -Database Scheduler 'exec dbo.pr_sync' | Out-Null
+}
+
 foreach ($c in $script:Connections.Values) { $c.Close() }
+
+$runNow = $(if ($JobAgent -eq 'FreeAgent') {
+    "`n  - Jobs run on SQL Free Agent. To run one now: exec Scheduler.dbo.sp_start_job N'<job name>'" +
+    "`n    (msdb.dbo.sp_start_job needs SQL Server Agent, which Express doesn't have)"
+} else { '' })
 
 Write-Step 'Done'
 Write-Host @"
 SQLBeat is installed on $SqlInstance.
 
-Next:
+Next:$runNow
   - Check that the monitored servers' SQL Server service accounts can read $SharedFolderUnc
   - Add servers with:  exec Notification.dbo.pr_configureForType '<server>', 'SQL Server' | 'Server' | 'IIS Web Server', <group ukey>
   - Watch Notification.dbo.notificationLog for the first alerts, and confirm email arrives at $AlertEmail

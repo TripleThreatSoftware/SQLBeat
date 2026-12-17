@@ -11,7 +11,9 @@ begin
 	declare @nUkeyJob int
 	create table #commands (commandText varchar(2000), commandNotes varchar(8000))
 
-	if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+	-- The 2010 Scheduler database kept its own job tables. SQL Free Agent, which has replaced it, keeps
+	-- jobs in msdb like SQL Server Agent, so it takes the msdb branch below.
+	if object_id('scheduler.dbo.jobs') is not null
 	begin
 		declare @jobsToStart table (ukey_job int)
 

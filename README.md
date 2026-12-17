@@ -47,7 +47,13 @@ alongside SQLBeat is left out.
   (Windows PowerShell 5.1 or PowerShell 7).
   Jobs run on the built-in SQL Server Agent. `Get-Help .\install\Install-SQLBeat.ps1 -Full` lists every option;
   add `-WhatIf` to see what it would do. Full guide: https://www.sqlbeat.com/install.html
-- **SQL Server Express:** jobs will run on [SQL Free Agent](https://www.sqlfreeagent.com). This path is not available yet.
+- **SQL Server Express:** Express has no SQL Server Agent, so SQLBeat's jobs run on
+  [SQL Free Agent](https://www.sqlfreeagent.com), which runs msdb's jobs from inside SQL Server.
+  Install SQL Free Agent first, then run the same installer; it sees the Express edition and
+  uses SQL Free Agent (`-JobAgent FreeAgent`; the default, `-JobAgent Auto`, chooses for you).
+  To run a job by hand, use `exec Scheduler.dbo.sp_start_job N'<job name>'`; msdb's own
+  `sp_start_job` needs SQL Server Agent. Express limits each database to 10 GB, so watch the
+  Weblogs databases on busy sites.
 
 ```powershell
 .\install\Install-SQLBeat.ps1 -SqlInstance SQLBEAT01 -SharedFolder D:\SQLBeat\Shared `
@@ -55,6 +61,18 @@ alongside SQLBeat is left out.
     -AlertEmail dba@example.com -SmtpServer smtp.example.com `
     -FirstServer SQLPROD01 -FirstServerType 'SQL Server'
 ```
+
+On SQL Server Express:
+
+```powershell
+git clone https://github.com/TripleThreatSoftware/SQLFreeAgent.git
+sqlcmd -S .\SQLEXPRESS -E -i SQLFreeAgent\install\Scheduler.sql
+.\install\Install-SQLBeat.ps1 -SqlInstance .\SQLEXPRESS -SharedFolder D:\SQLBeat\Shared -CreateShare `
+    -AlertEmail dba@example.com -SmtpServer smtp.example.com
+```
+
+SQLBeat also monitors Express servers that run SQL Free Agent: it reads their running jobs from
+`Scheduler.dbo.pr_enumJobs` instead of SQL Server Agent's `xp_sqlagent_enum_jobs`.
 
 ### What the installer does (from the legacy installer's steps)
 
@@ -65,7 +83,7 @@ neither is part of SQLBeat any more. The rest of its steps still apply:
    default collation.
 2. **Prerequisites:** none beyond Windows PowerShell, which SQLBeat's checks call. (The old installer also added
    PowerShell 7, the Visual C++ runtime and the OLE DB driver for the SQL Express install and dashboards.)
-3. **Server options:** enable `xp_cmdshell`, `Agent XPs` and `Ole Automation Procedures`.
+3. **Server options:** enable `xp_cmdshell`, `Agent XPs` (SQL Server Agent only) and `Ole Automation Procedures`.
 4. **Create the databases** Audit, Configuration, Notification and Weblogs and their objects.
 5. **Settings** in `Notification..dm_settings`: job owner, machine name, SMTP server/port/credentials/SSL,
    default from/to email, shared folder path, partition data and log paths, thresholds.

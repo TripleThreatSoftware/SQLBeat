@@ -31,7 +31,7 @@ begin
 	begin
 		select top 1 @nUkeyGroup = ukey, @cGroupName = groupName from deleted where ukey > @nUkeyGroup order by ukey
 
-		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+		if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 		begin
 
 			insert into @jobsToDelete (ukey_job)
@@ -94,7 +94,7 @@ begin
 		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Configuration')
 		begin
 
-			if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+			if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 			begin
 
 				set @cStepDatabase = 'Configuration'
@@ -250,7 +250,7 @@ EndSave:'
 		--***************************************************************************************************************
 		-- create the PING checking job
 
-		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+		if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 		begin
 
 			set @cStepDatabase = 'Notification'
@@ -347,7 +347,7 @@ EndSave:'
 		--***************************************************************************************************************
 		-- create the detailed check job
 
-		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+		if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 		begin
 
 			set @cStepDatabase = 'Notification'
@@ -442,7 +442,7 @@ EndSave:'
 		--***************************************************************************************************************
 		--***************************************************************************************************************
 		-- create the integrity check job
-		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+		if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 		begin
 
 			set @cStepDatabase = 'Notification'
@@ -537,7 +537,7 @@ EndSave:'
 		--***************************************************************************************************************
 		--***************************************************************************************************************
 		-- create the service check job
-		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+		if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 		begin
 
 			set @cStepDatabase = 'Notification'
@@ -633,7 +633,7 @@ EndSave:'
 		--***************************************************************************************************************
 
 		-- create the fragmentation check job
-		if exists (select top 1 [name] from master.dbo.sysdatabases where [name] = 'Scheduler')
+		if object_id('scheduler.dbo.jobs') is not null	-- the 2010 Scheduler database; SQL Free Agent uses msdb
 		begin
 
 			set @cStepDatabase = 'Notification'

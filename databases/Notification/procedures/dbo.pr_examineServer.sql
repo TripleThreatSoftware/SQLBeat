@@ -1733,6 +1733,12 @@ begin
 		--*********************************************************************************************************************
 
 		-- exec master.dbo.xp_sqlagent_enum_jobs 1, ''
+		-- SQL Server Express has no SQL Server Agent; its jobs run on SQL Free Agent (https://www.sqlfreeagent.com),
+		-- whose Scheduler.dbo.pr_enumJobs returns the same columns as xp_sqlagent_enum_jobs
+		declare @cEnumJobsProc varchar(100) = 'master.dbo.xp_sqlagent_enum_jobs'
+		if (select top 1 serverVersion from dm_servers (nolock) where serverName = @cServerName) like '%Express Edition%'
+			set @cEnumJobsProc = 'Scheduler.dbo.pr_enumJobs'
+
 		set @cSQLString = '
 			create procedure ' + @cProcedureName + '
 			as
@@ -1740,7 +1746,7 @@ begin
 				insert into #runningJobs (job_id, last_run_date, last_run_time, next_run_date, next_run_time, next_run_schedule_id, requested_to_run,
 					request_source, request_source_id, running, current_step, current_retry_attempt, state)
 				select *
-					from openquery([' + @cServerName + '],''set fmtonly off; exec master.dbo.xp_sqlagent_enum_jobs 1, ''''''''  with result sets ((
+					from openquery([' + @cServerName + '],''set fmtonly off; exec ' + @cEnumJobsProc + ' 1, ''''''''  with result sets ((
 						[job id] uniqueidentifier,
 						[last run date] int,
 						[last run time] varchar(6),
