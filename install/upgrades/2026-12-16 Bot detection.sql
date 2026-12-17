@@ -327,11 +327,14 @@ GO
 --
 -- An IPv4 or IPv6 address as 16 bytes, so that addresses of both kinds sort and compare in one
 -- column: IPv6 as is, IPv4 mapped into IPv6 (::ffff:a.b.c.d). Accepts compressed IPv6 (::),
--- an embedded IPv4 tail (::ffff:1.2.3.4), brackets and a zone suffix (%eth0). Returns NULL for
+-- an embedded IPv4 tail (::ffff:1.2.3.4), brackets and a zone suffix (%eth0), and a port on an
+-- IPv4 address or a bracketed IPv6 one (1.2.3.4:51234, [2001:db8::1]:443), as reverse proxies write
+-- them, and a whole X-Forwarded-For list (the first address is the client's). Returns NULL for
 -- anything that is not a valid address.
 --
 -- select dbo.fn_ipToBinary('66.249.66.1')          -- 0x00000000000000000000FFFF42F94201
 -- select dbo.fn_ipToBinary('2001:4860:4801:10::1')
+-- select dbo.fn_ipToBinary('203.0.113.10:59426')   -- the same as '203.0.113.10'
 -- ================================================================================================
 SET ANSI_NULLS ON
 GO
@@ -347,7 +350,15 @@ begin
 	declare @bV4 binary(16)
 
 	set @cIP = ltrim(rtrim(isnull(@cIP, '')))
-	set @cIP = replace(replace(@cIP, '[', ''), ']', '')
+	-- a whole X-Forwarded-For list ('client, proxy1, proxy2'), as older rows hold: the client
+	if charindex(',', @cIP) > 0
+		set @cIP = ltrim(rtrim(left(@cIP, charindex(',', @cIP) - 1)))
+	-- '[v6]' or '[v6]:port': the address inside the brackets
+	if left(@cIP, 1) = '[' and charindex(']', @cIP) > 2
+		set @cIP = substring(@cIP, 2, charindex(']', @cIP) - 2)
+	-- 'a.b.c.d:port', as a reverse proxy writes X-Forwarded-For: drop the port
+	if len(@cIP) - len(replace(@cIP, ':', '')) = 1 and charindex('.', @cIP) between 2 and charindex(':', @cIP)
+		set @cIP = left(@cIP, charindex(':', @cIP) - 1)
 	if charindex('%', @cIP) > 0
 		set @cIP = left(@cIP, charindex('%', @cIP) - 1)
 	if @cIP = ''
@@ -616,9 +627,11 @@ GO
 --      isMalicious: a 'malicious' rule matches, it claims no verifiable operator (those are
 --      checked by address instead), and no 'allow' rule matches.
 --   4. No rule matches: still a bot when it is
---        outdated     Chrome or Firefox more than 'Bot Detection - Outdated Browser Versions'
---                     major versions behind the current one (tracked from real traffic by
---                     pr_userAgents_reclassify)
+--        outdated     Chrome, Firefox or Safari too many major versions behind the current one
+--                     (tracked from real traffic by pr_userAgents_reclassify): on desktops more
+--                     than 'Bot Detection - Outdated Browser Versions' (8; Safari: 'Outdated
+--                     Safari Versions', 8), on phones and tablets more than 'Outdated Mobile
+--                     Browser Versions' (24)
 --        non-browser  not a browser at all (no Mozilla/ or Opera/ prefix), unless 'Bot
 --                     Detection - Non-Browser Clients Are Not Human' is 0
 --        library      shorter than 25 characters, like a bare "Mozilla/5.0"
@@ -679,7 +692,13 @@ begin
 	end
 
 	-- 4. no rule: browsers too old to be real, non-browsers, bare user agents
-	set @nBehind = dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 24)
+	-- Desktop browsers update themselves, so one more than a few versions behind is almost always
+	-- a bot reusing an old user agent. Phones and tablets update less reliably and get more slack.
+	declare @bMobile bit = case when @cUA like '%Mobile%' or @cUA like '%Android%'
+		or @cUA like '%iPhone%' or @cUA like '%iPad%' then 1 else 0 end
+	set @nBehind = case when @bMobile = 1
+		then dbo.fn_botSetting('Bot Detection - Outdated Mobile Browser Versions', 24)
+		else dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 8) end
 
 	set @nVersion = dbo.fn_userAgentVersion(@cUA, 'Chrome/')
 	set @nCurrent = dbo.fn_botSetting('Bot Detection - Chrome Major Version', 0)
@@ -695,6 +714,22 @@ begin
 	begin
 		insert into @tResult values (0, 0, 'outdated', 'Outdated Firefox', NULL, NULL)
 		return
+	end
+
+	-- Safari: its "Version/" number is Safari's own version. (Android's stock browser also says
+	-- Version/4.0, and the iOS browsers built on Safari carry their own tokens, so they're left out.)
+	if @cUA like '%Version/%Safari/%'
+		and @cUA not like '%Chrome/%' and @cUA not like '%Chromium/%' and @cUA not like '%Android%'
+		and @cUA not like '%CriOS/%' and @cUA not like '%FxiOS/%' and @cUA not like '%EdgiOS/%'
+	begin
+		set @nVersion = dbo.fn_userAgentVersion(@cUA, 'Version/')
+		set @nCurrent = dbo.fn_botSetting('Bot Detection - Safari Major Version', 0)
+		if @nCurrent > 0 and @nVersion < @nCurrent - case when @bMobile = 1 then @nBehind
+				else dbo.fn_botSetting('Bot Detection - Outdated Safari Versions', 8) end
+		begin
+			insert into @tResult values (0, 0, 'outdated', 'Outdated Safari', NULL, NULL)
+			return
+		end
 	end
 
 	if dbo.fn_botSetting('Bot Detection - Non-Browser Clients Are Not Human', 1) = 1
@@ -1241,24 +1276,29 @@ begin
 		('%Ai2Bot%', 'bot', 'ai', 'Ai2Bot', NULL, 80, NULL),
 		('%iaskspider%', 'bot', 'ai', 'iAsk', NULL, 80, NULL),
 		('%PhindBot%', 'bot', 'ai', 'PhindBot', NULL, 80, NULL),
-		-- link previews and social
-		('%facebookexternalhit%', 'bot', 'social', 'Facebook link preview', NULL, 80, NULL),
-		('%facebookcatalog%', 'bot', 'social', 'Facebook catalog', NULL, 80, NULL),
-		('%Twitterbot%', 'bot', 'social', 'Twitterbot', NULL, 80, NULL),
-		('%LinkedInBot%', 'bot', 'social', 'LinkedInBot', NULL, 80, NULL),
-		('%Slackbot%', 'bot', 'social', 'Slackbot', NULL, 80, NULL),
-		('%Slack-ImgProxy%', 'bot', 'social', 'Slack image proxy', NULL, 80, NULL),
-		('%Discordbot%', 'bot', 'social', 'Discordbot', NULL, 80, NULL),
-		('%TelegramBot%', 'bot', 'social', 'TelegramBot', NULL, 80, NULL),
-		('%WhatsApp/%', 'bot', 'social', 'WhatsApp link preview', NULL, 80, NULL),
-		('%Pinterestbot%', 'bot', 'social', 'Pinterestbot', NULL, 80, NULL),
-		('%redditbot%', 'bot', 'social', 'redditbot', NULL, 80, NULL),
-		('%Embedly%', 'bot', 'social', 'Embedly', NULL, 80, NULL),
-		('%Iframely%', 'bot', 'social', 'Iframely', NULL, 80, NULL),
-		('%SkypeUriPreview%', 'bot', 'social', 'Skype link preview', NULL, 80, NULL),
-		('%MicrosoftPreview%', 'bot', 'social', 'Microsoft link preview', NULL, 80, NULL),
-		('%vkShare%', 'bot', 'social', 'VK link preview', NULL, 80, NULL),
-		('%Mastodon/%', 'bot', 'social', 'Mastodon link preview', NULL, 80, NULL),
+		-- link previews and social: bots, but fetching pages people share; never malicious ('allow')
+		('%facebookexternalhit%', 'allow', 'social', 'Facebook link preview', NULL, 80, NULL),
+		('%facebookcatalog%', 'allow', 'social', 'Facebook catalog', NULL, 80, NULL),
+		('%Twitterbot%', 'allow', 'social', 'Twitterbot', NULL, 80, NULL),
+		('%LinkedInBot%', 'allow', 'social', 'LinkedInBot', NULL, 80, NULL),
+		('%Slackbot%', 'allow', 'social', 'Slackbot', NULL, 80, NULL),
+		('%Slack-ImgProxy%', 'allow', 'social', 'Slack image proxy', NULL, 80, NULL),
+		('%Discordbot%', 'allow', 'social', 'Discordbot', NULL, 80, NULL),
+		('%TelegramBot%', 'allow', 'social', 'TelegramBot', NULL, 80, NULL),
+		('%WhatsApp/%', 'allow', 'social', 'WhatsApp link preview', NULL, 80, NULL),
+		('%Pinterestbot%', 'allow', 'social', 'Pinterestbot', NULL, 80, NULL),
+		('%redditbot%', 'allow', 'social', 'redditbot', NULL, 80, NULL),
+		('%Embedly%', 'allow', 'social', 'Embedly', NULL, 80, NULL),
+		('%Iframely%', 'allow', 'social', 'Iframely', NULL, 80, NULL),
+		('%SkypeUriPreview%', 'allow', 'social', 'Skype link preview', NULL, 80, NULL),
+		('%MicrosoftPreview%', 'allow', 'social', 'Microsoft link preview', NULL, 80, NULL),
+		('%vkShare%', 'allow', 'social', 'VK link preview', NULL, 80, NULL),
+		('%Mastodon/%', 'allow', 'social', 'Mastodon link preview', NULL, 80, NULL),
+		('%meta-externalagent%', 'allow', 'social', 'Meta-ExternalAgent', NULL, 90, NULL),
+		('%meta-externalfetcher%', 'allow', 'social', 'Meta-ExternalFetcher', NULL, 90, NULL),
+		('%meta-webindexer%', 'allow', 'social', 'Meta web indexer', NULL, 90, NULL),
+		('%HubSpot%', 'allow', 'social', 'HubSpot', NULL, 80, NULL),
+		('Amazon[+ ]Simple[+ ]Notification[+ ]Service%', 'allow', 'fetcher', 'Amazon SNS', NULL, 80, 'Notifications sent to your own endpoints'),
 		-- SEO tools
 		('%SemrushBot%', 'bot', 'seo', 'SemrushBot', NULL, 80, NULL),
 		('%AhrefsBot%', 'bot', 'seo', 'AhrefsBot', NULL, 80, NULL),
@@ -1305,6 +1345,11 @@ begin
 		('%Playwright%', 'bot', 'headless', 'Playwright', NULL, 80, NULL),
 		('%Selenium%', 'bot', 'headless', 'Selenium', NULL, 80, NULL),
 		('%Cypress/%', 'bot', 'headless', 'Cypress', NULL, 80, NULL),
+		-- a crawler's name added inside Chrome's "(KHTML, like Gecko; ...)", which browsers never do
+		-- (lower priority, so bingbot and other named bots that do this keep their own rules)
+		('%KHTML,[+ ]like[+ ]Gecko;%', 'bot', 'generic', 'Named crawler in a browser user agent', NULL, 40, NULL),
+		-- commercial crawlers copying whole catalogs: malicious, so they're blocked
+		('%GeedoShopProductFinder%', 'malicious', 'generic', 'Geedo shop product finder', NULL, 90, 'Crawls whole product catalogs'),
 		-- HTTP libraries and command-line tools
 		('%Go-http-client%', 'bot', 'library', 'Go http client', NULL, 80, NULL),
 		('%okhttp%', 'bot', 'library', 'OkHttp', NULL, 80, NULL),
@@ -1367,6 +1412,13 @@ begin
 		-- browsers retired years ago: almost always a bot pretending
 		('%MSIE+%', 'bot', 'outdated', 'Internet Explorer', NULL, 20, 'IE is retired; real visitors are vanishingly rare'),
 		('%Trident/%', 'bot', 'outdated', 'Internet Explorer', NULL, 20, 'IE is retired; real visitors are vanishingly rare'),
+		('Opera/%', 'bot', 'outdated', 'Opera (Presto)', NULL, 20, 'Opera 12 and earlier, retired in 2013'),
+		('%Windows[+ ]NT[+ ]5.%', 'bot', 'outdated', 'Windows XP', NULL, 20, 'No current browser runs on Windows XP'),
+		-- stops at "AppleWebKit/537.36": real browsers always go on to name themselves
+		('%AppleWebKit/[0-9][0-9][0-9].[0-9][0-9]', 'bot', 'generic', 'Truncated browser user agent', NULL, 30, 'Ends at AppleWebKit/'),
+		-- SQL injection in the user agent (also caught by pr_maintainIPBlockList)
+		('''%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Starts with a quote'),
+		('%[+ ]union[+ ]%select%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'UNION ... SELECT'),
 		-- your own crawlers: bots, never malicious
 		('%ItchyCody%', 'allow', 'own', 'ItchyCody', NULL, 100, 'TTS crawler'),
 		-- people, whatever else matches
@@ -1395,6 +1447,14 @@ begin
 		from @tRules t
 		where not exists (select 1 from dm_userAgentRule r (nolock) where r.pattern = t.pattern and r.ruleAction = t.ruleAction)
 
+	-- seed rules dropped or changed in this version (e.g. 'bot' that became 'allow'): switch them off.
+	-- Rules you added yourself (isSeed = 0) are never touched.
+	update r
+		set isEnabled = 0, dateModified = getdate()
+		from dm_userAgentRule r
+		where r.isSeed = 1 and r.isEnabled = 1
+			and not exists (select 1 from @tRules t where t.pattern = r.pattern and t.ruleAction = r.ruleAction)
+
 	-- ********************************************************************************************
 	-- Network types by ASN: the largest residential, mobile and hosting networks
 	-- ********************************************************************************************
@@ -1411,6 +1471,22 @@ begin
 		(47583, 'datacenter', 'Hostinger'), (36352, 'datacenter', 'ColoCrossing'), (53667, 'datacenter', 'FranTech / BuyVM'),
 		(212238, 'datacenter', 'Datacamp'), (35916, 'datacenter', 'MultaCom'), (46606, 'datacenter', 'Unified Layer'),
 		(26496, 'datacenter', 'GoDaddy'), (40021, 'datacenter', 'Contabo US'), (49981, 'datacenter', 'WorldStream'),
+		-- hosting networks seen in December 2026 traffic
+		(4229, 'datacenter', 'Zenlayer'), (21859, 'datacenter', 'Zenlayer'), (62610, 'datacenter', 'Zenlayer'),
+		(150436, 'datacenter', 'BytePlus'), (45090, 'datacenter', 'Tencent Cloud'),
+		(62240, 'datacenter', 'Clouvider'), (60068, 'datacenter', 'Datacamp'),
+		(394380, 'datacenter', 'Leaseweb USA'), (395954, 'datacenter', 'Leaseweb USA'), (396362, 'datacenter', 'Leaseweb USA'),
+		(393886, 'datacenter', 'Leaseweb USA'), (205544, 'datacenter', 'Leaseweb UK'), (32613, 'datacenter', 'Leaseweb Canada'),
+		(207990, 'datacenter', 'HostRoyale'), (203020, 'datacenter', 'HostRoyale'),
+		(401152, 'datacenter', 'Ace Data Centers'), (11798, 'datacenter', 'Ace Data Centers'), (25868, 'datacenter', 'Ace Data Centers'),
+		(26519, 'datacenter', 'Ace Data Centers'), (26639, 'datacenter', 'Ace Data Centers'), (26643, 'datacenter', 'Ace Data Centers'),
+		(30058, 'datacenter', 'FDCservers'), (207957, 'datacenter', 'SERV.HOST'), (19318, 'datacenter', 'Interserver'),
+		(54290, 'datacenter', 'HostPapa'), (32934, 'datacenter', 'Meta crawlers'), (211590, 'datacenter', 'Bucklog'),
+		(206092, 'datacenter', 'F.N.S. Holdings'), (29066, 'datacenter', 'velia.net'), (50300, 'datacenter', 'CustodianDC'),
+		(197170, 'datacenter', 'TechTies'), (29134, 'datacenter', 'Webglobe'), (218688, 'datacenter', 'WULDI'),
+		-- consumer networks seen in December 2026 traffic
+		(45899, 'residential', 'VNPT'), (7552, 'residential', 'Viettel'), (22927, 'residential', 'Telefonica de Argentina'),
+		(27699, 'residential', 'Telefonica Brasil'), (6079, 'residential', 'RCN'),
 		-- privacy relays and consumer VPN egress: many people behind shared addresses
 		(13335, 'privacy-relay', 'Cloudflare (WARP, Private Relay)'),
 		-- business security proxies: people, but at work
@@ -1458,7 +1534,8 @@ begin
 		('MOBILE', 'mobile', 60), ('WIRELESS', 'mobile', 60), ('CELLULAR', 'mobile', 60),
 		('BROADBAND', 'residential', 40), ('CABLE', 'residential', 40), ('DSL', 'residential', 40), ('FIBER', 'residential', 30),
 		('FIBRE', 'residential', 30), ('TELECOM', 'residential', 20), ('TELEKOM', 'residential', 20), ('TELECOMUNICA', 'residential', 20),
-		('INTERNET SERVICE', 'residential', 20), ('RESIDENTIAL', 'residential', 50)
+		('INTERNET SERVICE', 'residential', 20), ('RESIDENTIAL', 'residential', 50),
+		('IDC', 'datacenter', 85)	-- Chinese hosting networks (e.g. "CHINANET ... IDC network")
 
 	update k
 		set networkType = t.networkType, priority = t.priority
@@ -1479,7 +1556,13 @@ begin
 		from (values
 			('Bot Detection - Unblock Residential After Days', '30'),
 			('Bot Detection - Datacenter IPs Are Not Human', '1'),
-			('Bot Detection - Outdated Browser Versions', '24'),
+			('Bot Detection - Outdated Browser Versions', '8'),
+			('Bot Detection - Outdated Mobile Browser Versions', '24'),
+			('Bot Detection - Outdated Safari Versions', '8'),
+			('Bot Detection - Safari Major Version', '0'),
+			('Bot Detection - Require Engagement', '1'),
+			('Bot Detection - Farm Agent Addresses', '25'),
+			('Bot Detection - Farm Agent Engaged Percent', '20'),
 			('Bot Detection - Reclassify IP After Days', '7'),
 			('Bot Detection - Chrome Major Version', '0'),
 			('Bot Detection - Firefox Major Version', '0'),
@@ -1499,12 +1582,15 @@ GO
 -- settings, so that bots identified by new or changed rules are caught in old traffic too. Run
 -- daily by the "Monitor - Weblogs - Bot Detection" job.
 --
---   - First updates 'Bot Detection - Chrome Major Version' and '... Firefox Major Version' to the
---     most common major version among user agents first seen in the last 30 days, which is how
---     "outdated" is judged. They only move forward, by at most 12 versions a day.
+--   - First updates 'Bot Detection - Chrome Major Version', '... Firefox Major Version' and
+--     '... Safari Major Version' to the most common major version among user agents first seen
+--     in the last 30 days, which is how "outdated" is judged. They only move forward, by at most
+--     12 versions a day (Safari: 3).
 --   - Refreshes botCategory, botName, claimsFamily and ukey_rule on every user agent.
 --   - Sets isHuman = 0 where a user agent counted as human is now identified as a bot.
---   - Sets isMalicious = 1 where a user agent now matches a malicious rule.
+--   - Sets isMalicious = 1 where a user agent now matches a malicious rule, and back to 0 where
+--     it no longer does (a verified bot, say, flagged by an older, broader rule). isMalicious is
+--     what the firewall blocks, so it always follows the current rules.
 --   - With @bAllowReclassifyToHuman = 1, also sets isHuman = 1 where a user agent counted as a
 --     bot no longer matches any bot rule (after fixing a false positive, say). Off by default:
 --     this pass only ever removes traffic from the human counts.
@@ -1527,7 +1613,8 @@ as
 begin
 	set nocount on
 	declare @nChrome int, @nFirefox int, @nCurrentChrome int, @nCurrentFirefox int, @nBehind int, @bNonBrowser bit
-	declare @nNewBots int, @nNewMalicious int, @nNewHumans int = 0, @dNow datetime = getdate()
+	declare @nSafari int, @nCurrentSafari int, @nBehindMobile int, @nBehindSafari int
+	declare @nNewBots int, @nNewMalicious int, @nNoLongerMalicious int, @nNewHumans int = 0, @dNow datetime = getdate()
 
 	-- ********************************************************************************************
 	-- Current browser versions, from real traffic: the most common major version among user
@@ -1536,6 +1623,7 @@ begin
 	-- ********************************************************************************************
 	set @nCurrentChrome = dbo.fn_botSetting('Bot Detection - Chrome Major Version', 0)
 	set @nCurrentFirefox = dbo.fn_botSetting('Bot Detection - Firefox Major Version', 0)
+	set @nCurrentSafari = dbo.fn_botSetting('Bot Detection - Safari Major Version', 0)
 
 	select top 1 @nChrome = v.version
 		from dm_userAgent u (nolock)
@@ -1551,6 +1639,18 @@ begin
 		group by v.version
 		order by count(*) desc, v.version desc
 
+	-- Safari's own version is its "Version/" number; leave out Chromium browsers, Android's stock
+	-- browser (Version/4.0) and the iOS browsers built on Safari
+	select top 1 @nSafari = v.version
+		from dm_userAgent u (nolock)
+		cross apply (select dbo.fn_userAgentVersion(u.userAgent, 'Version/') as version) v
+		where u.dateAdded >= dateadd(day, -30, @dNow) and u.isHuman = 1 and v.version between 10 and 99
+			and u.userAgent like '%Version/%Safari/%' and u.userAgent not like '%Chrome/%'
+			and u.userAgent not like '%Chromium/%' and u.userAgent not like '%Android%'
+			and u.userAgent not like '%CriOS/%' and u.userAgent not like '%FxiOS/%' and u.userAgent not like '%EdgiOS/%'
+		group by v.version
+		order by count(*) desc, v.version desc
+
 	if @nChrome > @nCurrentChrome and (@nCurrentChrome = 0 or @nChrome <= @nCurrentChrome + 12)
 	begin
 		set @nCurrentChrome = @nChrome
@@ -1563,7 +1663,16 @@ begin
 		if @bPreview = 0
 			update notification.dbo.dm_settings set settingValue = convert(varchar(10), @nFirefox) where settingName = 'Bot Detection - Firefox Major Version'
 	end
-	set @nBehind = dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 24)
+	-- Safari moves about one version a year: only forward, at most 3 at a time
+	if @nSafari > @nCurrentSafari and (@nCurrentSafari = 0 or @nSafari <= @nCurrentSafari + 3)
+	begin
+		set @nCurrentSafari = @nSafari
+		if @bPreview = 0
+			update notification.dbo.dm_settings set settingValue = convert(varchar(10), @nSafari) where settingName = 'Bot Detection - Safari Major Version'
+	end
+	set @nBehind = dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 8)
+	set @nBehindMobile = dbo.fn_botSetting('Bot Detection - Outdated Mobile Browser Versions', 24)
+	set @nBehindSafari = dbo.fn_botSetting('Bot Detection - Outdated Safari Versions', 8)
 	set @bNonBrowser = case when dbo.fn_botSetting('Bot Detection - Non-Browser Clients Are Not Human', 1) = 1 then 1 else 0 end
 
 	-- ********************************************************************************************
@@ -1624,15 +1733,28 @@ begin
 			and not exists (select 1 from #matches m where m.ukey = u.ukey and m.ruleAction = 'allow')
 
 	-- 4. no rule: browsers too old to be real, non-browsers, bare user agents
+	-- (desktop browsers update themselves; phones and tablets get more slack)
 	update #ua
 		set isHuman = 0, isMalicious = 0, botCategory = 'outdated', botName = 'Outdated Chrome'
 		where isHuman is null and @nCurrentChrome > 0
-			and dbo.fn_userAgentVersion(userAgent, 'Chrome/') < @nCurrentChrome - @nBehind
+			and dbo.fn_userAgentVersion(userAgent, 'Chrome/') < @nCurrentChrome
+				- case when userAgent like '%Mobile%' or userAgent like '%Android%' then @nBehindMobile else @nBehind end
 
 	update #ua
 		set isHuman = 0, isMalicious = 0, botCategory = 'outdated', botName = 'Outdated Firefox'
 		where isHuman is null and @nCurrentFirefox > 0
-			and dbo.fn_userAgentVersion(userAgent, 'Firefox/') < @nCurrentFirefox - @nBehind
+			and dbo.fn_userAgentVersion(userAgent, 'Firefox/') < @nCurrentFirefox
+				- case when userAgent like '%Mobile%' or userAgent like '%Android%' then @nBehindMobile else @nBehind end
+
+	update #ua
+		set isHuman = 0, isMalicious = 0, botCategory = 'outdated', botName = 'Outdated Safari'
+		where isHuman is null and @nCurrentSafari > 0
+			and userAgent like '%Version/%Safari/%' and userAgent not like '%Chrome/%'
+			and userAgent not like '%Chromium/%' and userAgent not like '%Android%'
+			and userAgent not like '%CriOS/%' and userAgent not like '%FxiOS/%' and userAgent not like '%EdgiOS/%'
+			and dbo.fn_userAgentVersion(userAgent, 'Version/') < @nCurrentSafari
+				- case when userAgent like '%Mobile%' or userAgent like '%iPhone%' or userAgent like '%iPad%'
+					then @nBehindMobile else @nBehindSafari end
 
 	update #ua
 		set isHuman = 0, isMalicious = 0, botCategory = 'non-browser'
@@ -1655,6 +1777,7 @@ begin
 	begin
 		select
 			case when isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1 then 'newly malicious'
+				when d.isMalicious = 1 and u.isMalicious = 0 then 'no longer malicious'
 				when isnull(d.isHuman, 1) = 1 and u.isHuman = 0 then 'newly bot'
 				else 'back to human' end as change,
 			d.ukey, d.userAgent, d.dateAdded,
@@ -1671,15 +1794,18 @@ begin
 			join #ua u on u.ukey = d.ukey
 			left join dm_userAgentRule r (nolock) on r.ukey = u.ukey_rule
 			where (isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1)
+				or (d.isMalicious = 1 and u.isMalicious = 0)
 				or (isnull(d.isHuman, 1) = 1 and u.isHuman = 0)
 				or (@bAllowReclassifyToHuman = 1 and d.isHuman = 0 and u.isHuman = 1)
 			order by
 				case when isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1 then 1
-					when isnull(d.isHuman, 1) = 1 and u.isHuman = 0 then 2 else 3 end,
+					when d.isMalicious = 1 and u.isMalicious = 0 then 2
+					when isnull(d.isHuman, 1) = 1 and u.isHuman = 0 then 3 else 4 end,
 				u.botCategory, u.botName, d.userAgent
 
 		print 'Preview only, nothing changed. Chrome ' + convert(varchar(10), @nCurrentChrome)
-			+ ', Firefox ' + convert(varchar(10), @nCurrentFirefox) + ' would be the current versions.'
+			+ ', Firefox ' + convert(varchar(10), @nCurrentFirefox)
+			+ ', Safari ' + convert(varchar(10), isnull(@nCurrentSafari, 0)) + ' would be the current versions.'
 		return
 	end
 
@@ -1712,6 +1838,14 @@ begin
 		where isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1
 	set @nNewMalicious = @@rowcount
 
+	-- no longer malicious under the current rules
+	update d
+		set isMalicious = 0
+		from dm_userAgent d
+		join #ua u on u.ukey = d.ukey
+		where d.isMalicious = 1 and u.isMalicious = 0
+	set @nNoLongerMalicious = @@rowcount
+
 	if @bAllowReclassifyToHuman = 1
 	begin
 		update d
@@ -1724,6 +1858,7 @@ begin
 
 	print convert(varchar(20), @nNewBots) + ' user agents newly identified as bots, '
 		+ convert(varchar(20), @nNewMalicious) + ' newly malicious, '
+		+ convert(varchar(20), @nNoLongerMalicious) + ' no longer malicious, '
 		+ convert(varchar(20), @nNewHumans) + ' moved back to human. Chrome '
 		+ convert(varchar(10), @nCurrentChrome) + ', Firefox ' + convert(varchar(10), @nCurrentFirefox) + '.'
 end
@@ -1760,7 +1895,12 @@ GO
 -- The first run on an existing installation has every address to classify; run it by hand with
 -- a larger batch, or let the daily job work through them.
 --
+-- With @bNewOnly = 1, only classifies addresses never classified, and marks just those that are
+-- datacenter addresses; the passes over every address wait for the daily run. pr_importWeblogs
+-- calls it this way after adding new addresses, so the day's reports see them classified.
+--
 -- exec pr_clientIP_classify
+-- exec pr_clientIP_classify @nBatchSize = 50000, @bNewOnly = 1
 -- exec pr_clientIP_classify @nBatchSize = 2000000
 -- select networkType, isBlocked, blockReason, count(*) from dm_clientIP group by networkType, isBlocked, blockReason order by 1, 2, 3
 -- ================================================================================================
@@ -1768,7 +1908,7 @@ SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
 GO
-CREATE procedure [dbo].[pr_clientIP_classify] (@nBatchSize int = 250000)
+CREATE procedure [dbo].[pr_clientIP_classify] (@nBatchSize int = 250000, @bNewOnly bit = 0)
 as
 begin
 	set nocount on
@@ -1787,7 +1927,7 @@ begin
 	select top (@nBatchSize) ukey, isnull(ipBinary, dbo.fn_ipToBinary(clientIP))
 		from dm_clientIP (nolock)
 		where classifiedDate is null
-			or classifiedDate < dateadd(day, -@nRecheckDays, @dNow)
+			or (@bNewOnly = 0 and classifiedDate < dateadd(day, -@nRecheckDays, @dNow))
 		order by case when classifiedDate is null then 0 else 1 end, classifiedDate, ukey
 
 	create table #class (
@@ -1858,6 +1998,22 @@ begin
 	-- Not-human flags
 	-- ********************************************************************************************
 
+	-- new addresses only: mark the datacenter ones and stop; the passes below are for the daily run
+	if @bNewOnly = 1
+	begin
+		if @bDatacenter = 1
+			update d
+				set isBlocked = 1, blockReason = 'datacenter', blockedDate = @dNow
+				from dm_clientIP d
+				join #ips i on i.ukey = d.ukey
+				where isnull(d.isBlocked, 0) = 0 and d.networkType = 'datacenter'
+		set @nDatacenter = case when @bDatacenter = 1 then @@rowcount else 0 end
+
+		print convert(varchar(20), @nClassified) + ' new addresses classified; '
+			+ convert(varchar(20), @nDatacenter) + ' datacenter addresses marked not human.'
+		return
+	end
+
 	-- never blocked: private, allow-listed and verified-bot addresses (bots are already not
 	-- human by their user agent; blocking would also feed them to the firewall block list)
 	update dm_clientIP
@@ -1896,7 +2052,7 @@ GO
 
 IF OBJECT_ID(N'dbo.pr_importWeblogs') IS NOT NULL DROP PROCEDURE [dbo].[pr_importWeblogs]
 GO
-/****** Object:  StoredProcedure [dbo].[pr_importWeblogs]    Script Date: 11/6/2026 9:48:28 AM ******/
+/****** Object:  StoredProcedure [dbo].[pr_importWeblogs]    Script Date: 12/17/2026 9:01:13 AM ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -1910,7 +2066,7 @@ GO
 -- exec pr_importWeblogs 1, 64
 -- select * from fact_weblogs_stage_hist order by ukey
 
-CREATE  procedure [dbo].[pr_importWeblogs] (@nUkeySource int, @nUkeySourceFile int = null)
+CREATE procedure [dbo].[pr_importWeblogs] (@nUkeySource int, @nUkeySourceFile int = null)
 as
 begin
 	set nocount on
@@ -2834,17 +2990,28 @@ begin
 			from #fact_weblogs_stage
 			where isDate([date] + ' ' + [time]) = 1
 
+		update #fact_weblogs_stage with (tablock)
+			set c_ip_raw = clientIP
+
+		-- X-Forwarded-For names the visitor only when the request came through your own reverse
+		-- proxy (a private or loopback address). Anyone else can write any address there, e.g. a
+		-- verified bot's to dodge blocking, so from them the connecting address is what counts;
+		-- it's also the address the firewall sees.
 		if isnull(@bHasXForwardedFor, 0) = 1
 		begin
 			update #fact_weblogs_stage with (tablock)
-				set c_ip_raw = clientIP
-
-			update #fact_weblogs_stage with (tablock)
-				set clientIP = dbo.fn_returnListItem(xForwardedFor, 1, ',')
+				set clientIP = ltrim(rtrim(dbo.fn_returnListItem(xForwardedFor, 1, ',')))
 				where xForwardedFor is not null
 					and xForwardedFor <> ''
 					and xForwardedFor <> '-'
+					and dbo.fn_ipListMatch(dbo.fn_ipToBinary(c_ip_raw), 'private') is not null
 		end
+
+		update #fact_weblogs_stage
+			set clientIP = left(clientIP, charindex(':', clientIP) - 1)
+			where charindex(':', clientIP) > 0
+				and charindex(':', clientIP) > 6	-- we want to strip off port numbers, not hide IPV6 info
+				and isnull(clientIP, '') <> ''
 
 		if @nUkeySourceFile is null
 		begin
@@ -2982,14 +3149,72 @@ begin
 				into #newIPs
 				from #fact_weblogs_stage
 
-			-- networkType and blocking are worked out daily by pr_clientIP_classify
+			-- networkType and the datacenter flag are set for new addresses just below; the rest of
+			-- the blocking is worked out daily by pr_clientIP_classify
 			insert into dm_clientIP (clientIP, ipBinary)
 			select a.clientIP, dbo.fn_ipToBinary(a.clientIP)
 				from #newIPs a
 				left outer join dm_clientIP b (nolock) on a.clientIP = b.clientIP
 				where b.ukey is null
 
-			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dn_clientIP rows added (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dm_clientIP rows added (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+
+			-- 66.249.84.160,108.162.246.187,172.16.164.220,172.16.164.220
+			update dm_clientIP
+				set octet1 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 1, '.'),
+					octet2 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 2, '.'),
+					octet3 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 3, '.'),
+					octet4 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 4, '.')
+				-- select top 100 left(clientIP, charindex(',', clientIP)-1), *
+				from dm_clientIP
+				where charindex('.', left(clientIP, 4)) > 0
+					and charindex(',', clientIP) > 0
+					and isnumeric(left(clientIP, 1)) = 1
+					and (charindex(':', clientIP) = 0 or (charindex(':', clientIP) > charindex(',', clientIP)))
+					and octet1 is null
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 1, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 2, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 3, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 4, '.')) = 1
+	
+			-- 66.249.84.160
+			update dm_clientIP
+				set octet1 = weblogs.dbo.fn_returnListItem(clientIP, 1, '.'),
+					octet2 = weblogs.dbo.fn_returnListItem(clientIP, 2, '.'),
+					octet3 = weblogs.dbo.fn_returnListItem(clientIP, 3, '.'),
+					octet4 = weblogs.dbo.fn_returnListItem(clientIP, 4, '.')
+				-- select top 100 *, weblogs.dbo.fn_returnListItem(clientIP, 1, '.'), weblogs.dbo.fn_returnListItem(clientIP, 2, '.'), weblogs.dbo.fn_returnListItem(clientIP, 3, '.'), weblogs.dbo.fn_returnListItem(clientIP, 4, '.')
+				from dm_clientIP
+				where charindex('.', clientIP) > 0 
+					and charindex(':', clientIP) = 0 
+					and isnumeric(left(clientIP, 1)) = 1
+					and dbo.fn_occurs('.', clientIP) = 3
+					and charindex(',', clientIP) = 0
+					and octet1 is null
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 1, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 2, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 3, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 4, '.')) = 1
+
+			-- 66.249.84.160:57548
+			update dm_clientIP
+				set octet1 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 1, '.'),
+					octet2 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 2, '.'),
+					octet3 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 3, '.'),
+					octet4 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 4, '.')
+				-- select top 100 *, weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 1, '.'), weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 2, '.'),weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 3, '.'),weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 4, '.')
+				from dm_clientIP
+				where charindex('.', left(clientIP, 4)) > 0
+					and charindex(':', clientIP) > 0
+					and isnumeric(left(clientIP, 1)) = 1
+					and (charindex(',', clientIP) = 0 or (charindex(':', clientIP) < charindex(',', clientIP)))
+					and octet1 is null
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 1, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 2, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 3, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 4, '.')) = 1
+
+			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dm_clientIP octets set (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
 
 			if object_id('tempdb..#newIPs') is not null
 				drop table #newIPs
@@ -3000,6 +3225,15 @@ begin
 			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values (left(@cThisMessage, 10000), @nUkeySource, @cWebserver)
 			insert into notification.dbo.notificationLog_stage (servername, severity, subject, message) values (@@servername, 2, 'pr_importweblogs error adding to dm_clientIP for ' + @cWebserver + '/' + convert(varchar(20), @nUkeySource), @cThisMessage)
 
+		end catch
+
+		-- classify the new addresses now (network type; datacenter addresses marked not human), so the
+		-- day's reports see them correctly instead of waiting for the daily bot detection job
+		begin try
+			exec dbo.pr_clientIP_classify @nBatchSize = 50000, @bNewOnly = 1
+		end try
+		begin catch
+			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values (left('Error classifying new client IPs: ' + isnull(ERROR_MESSAGE(), 'N/A'), 10000), @nUkeySource, @cWebserver)
 		end catch
 
 		-- *****************************************************************************************************************
@@ -3115,19 +3349,19 @@ begin
 		set lastCheck = getDate()
 		where ukey = @nUkeySource
 
-	if object_id('tempdb..##weblogs_preview_' + @cTimestamp) is null
+	if object_id('tempdb..##weblogs_preview_' + @cTimestamp) is not null
 	begin
 		set @cSQLString = 'drop table ##weblogs_preview_' + @cTimestamp
 		exec sp_executeSQL @cSQLString
 	end
 
-	if object_id('tempdb..##weblogs_stage_' + @cTimestamp) is null
+	if object_id('tempdb..##weblogs_stage_' + @cTimestamp) is not null
 	begin
 		set @cSQLString = 'drop table ##weblogs_stage_' + @cTimestamp
 		exec sp_executeSQL @cSQLString
 	end
 
-	if object_id('tempdb..##formatfile_' + @cTimestamp) is null
+	if object_id('tempdb..##formatfile_' + @cTimestamp) is not null
 	begin
 		set @cSQLString = 'drop table ##formatfile_' + @cTimestamp
 		exec sp_executeSQL @cSQLString

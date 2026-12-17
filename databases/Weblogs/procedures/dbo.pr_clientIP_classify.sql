@@ -27,7 +27,12 @@
 -- The first run on an existing installation has every address to classify; run it by hand with
 -- a larger batch, or let the daily job work through them.
 --
+-- With @bNewOnly = 1, only classifies addresses never classified, and marks just those that are
+-- datacenter addresses; the passes over every address wait for the daily run. pr_importWeblogs
+-- calls it this way after adding new addresses, so the day's reports see them classified.
+--
 -- exec pr_clientIP_classify
+-- exec pr_clientIP_classify @nBatchSize = 50000, @bNewOnly = 1
 -- exec pr_clientIP_classify @nBatchSize = 2000000
 -- select networkType, isBlocked, blockReason, count(*) from dm_clientIP group by networkType, isBlocked, blockReason order by 1, 2, 3
 -- ================================================================================================
@@ -35,7 +40,7 @@ SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
 GO
-CREATE procedure [dbo].[pr_clientIP_classify] (@nBatchSize int = 250000)
+CREATE procedure [dbo].[pr_clientIP_classify] (@nBatchSize int = 250000, @bNewOnly bit = 0)
 as
 begin
 	set nocount on
@@ -54,7 +59,7 @@ begin
 	select top (@nBatchSize) ukey, isnull(ipBinary, dbo.fn_ipToBinary(clientIP))
 		from dm_clientIP (nolock)
 		where classifiedDate is null
-			or classifiedDate < dateadd(day, -@nRecheckDays, @dNow)
+			or (@bNewOnly = 0 and classifiedDate < dateadd(day, -@nRecheckDays, @dNow))
 		order by case when classifiedDate is null then 0 else 1 end, classifiedDate, ukey
 
 	create table #class (
@@ -124,6 +129,22 @@ begin
 	-- ********************************************************************************************
 	-- Not-human flags
 	-- ********************************************************************************************
+
+	-- new addresses only: mark the datacenter ones and stop; the passes below are for the daily run
+	if @bNewOnly = 1
+	begin
+		if @bDatacenter = 1
+			update d
+				set isBlocked = 1, blockReason = 'datacenter', blockedDate = @dNow
+				from dm_clientIP d
+				join #ips i on i.ukey = d.ukey
+				where isnull(d.isBlocked, 0) = 0 and d.networkType = 'datacenter'
+		set @nDatacenter = case when @bDatacenter = 1 then @@rowcount else 0 end
+
+		print convert(varchar(20), @nClassified) + ' new addresses classified; '
+			+ convert(varchar(20), @nDatacenter) + ' datacenter addresses marked not human.'
+		return
+	end
 
 	-- never blocked: private, allow-listed and verified-bot addresses (bots are already not
 	-- human by their user agent; blocking would also feed them to the firewall block list)

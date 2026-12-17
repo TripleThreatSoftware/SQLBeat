@@ -1,4 +1,4 @@
-/****** Object:  StoredProcedure [dbo].[pr_importWeblogs]    Script Date: 11/6/2026 9:48:28 AM ******/
+/****** Object:  StoredProcedure [dbo].[pr_importWeblogs]    Script Date: 12/17/2026 9:01:13 AM ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -12,7 +12,7 @@ GO
 -- exec pr_importWeblogs 1, 64
 -- select * from fact_weblogs_stage_hist order by ukey
 
-CREATE  procedure [dbo].[pr_importWeblogs] (@nUkeySource int, @nUkeySourceFile int = null)
+CREATE procedure [dbo].[pr_importWeblogs] (@nUkeySource int, @nUkeySourceFile int = null)
 as
 begin
 	set nocount on
@@ -936,17 +936,28 @@ begin
 			from #fact_weblogs_stage
 			where isDate([date] + ' ' + [time]) = 1
 
+		update #fact_weblogs_stage with (tablock)
+			set c_ip_raw = clientIP
+
+		-- X-Forwarded-For names the visitor only when the request came through your own reverse
+		-- proxy (a private or loopback address). Anyone else can write any address there, e.g. a
+		-- verified bot's to dodge blocking, so from them the connecting address is what counts;
+		-- it's also the address the firewall sees.
 		if isnull(@bHasXForwardedFor, 0) = 1
 		begin
 			update #fact_weblogs_stage with (tablock)
-				set c_ip_raw = clientIP
-
-			update #fact_weblogs_stage with (tablock)
-				set clientIP = dbo.fn_returnListItem(xForwardedFor, 1, ',')
+				set clientIP = ltrim(rtrim(dbo.fn_returnListItem(xForwardedFor, 1, ',')))
 				where xForwardedFor is not null
 					and xForwardedFor <> ''
 					and xForwardedFor <> '-'
+					and dbo.fn_ipListMatch(dbo.fn_ipToBinary(c_ip_raw), 'private') is not null
 		end
+
+		update #fact_weblogs_stage
+			set clientIP = left(clientIP, charindex(':', clientIP) - 1)
+			where charindex(':', clientIP) > 0
+				and charindex(':', clientIP) > 6	-- we want to strip off port numbers, not hide IPV6 info
+				and isnull(clientIP, '') <> ''
 
 		if @nUkeySourceFile is null
 		begin
@@ -1084,14 +1095,72 @@ begin
 				into #newIPs
 				from #fact_weblogs_stage
 
-			-- networkType and blocking are worked out daily by pr_clientIP_classify
+			-- networkType and the datacenter flag are set for new addresses just below; the rest of
+			-- the blocking is worked out daily by pr_clientIP_classify
 			insert into dm_clientIP (clientIP, ipBinary)
 			select a.clientIP, dbo.fn_ipToBinary(a.clientIP)
 				from #newIPs a
 				left outer join dm_clientIP b (nolock) on a.clientIP = b.clientIP
 				where b.ukey is null
 
-			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dn_clientIP rows added (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dm_clientIP rows added (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+
+			-- 66.249.84.160,108.162.246.187,172.16.164.220,172.16.164.220
+			update dm_clientIP
+				set octet1 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 1, '.'),
+					octet2 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 2, '.'),
+					octet3 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 3, '.'),
+					octet4 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 4, '.')
+				-- select top 100 left(clientIP, charindex(',', clientIP)-1), *
+				from dm_clientIP
+				where charindex('.', left(clientIP, 4)) > 0
+					and charindex(',', clientIP) > 0
+					and isnumeric(left(clientIP, 1)) = 1
+					and (charindex(':', clientIP) = 0 or (charindex(':', clientIP) > charindex(',', clientIP)))
+					and octet1 is null
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 1, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 2, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 3, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(',', clientIP)-1), 4, '.')) = 1
+	
+			-- 66.249.84.160
+			update dm_clientIP
+				set octet1 = weblogs.dbo.fn_returnListItem(clientIP, 1, '.'),
+					octet2 = weblogs.dbo.fn_returnListItem(clientIP, 2, '.'),
+					octet3 = weblogs.dbo.fn_returnListItem(clientIP, 3, '.'),
+					octet4 = weblogs.dbo.fn_returnListItem(clientIP, 4, '.')
+				-- select top 100 *, weblogs.dbo.fn_returnListItem(clientIP, 1, '.'), weblogs.dbo.fn_returnListItem(clientIP, 2, '.'), weblogs.dbo.fn_returnListItem(clientIP, 3, '.'), weblogs.dbo.fn_returnListItem(clientIP, 4, '.')
+				from dm_clientIP
+				where charindex('.', clientIP) > 0 
+					and charindex(':', clientIP) = 0 
+					and isnumeric(left(clientIP, 1)) = 1
+					and dbo.fn_occurs('.', clientIP) = 3
+					and charindex(',', clientIP) = 0
+					and octet1 is null
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 1, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 2, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 3, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(clientIP, 4, '.')) = 1
+
+			-- 66.249.84.160:57548
+			update dm_clientIP
+				set octet1 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 1, '.'),
+					octet2 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 2, '.'),
+					octet3 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 3, '.'),
+					octet4 = weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 4, '.')
+				-- select top 100 *, weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 1, '.'), weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 2, '.'),weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 3, '.'),weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 4, '.')
+				from dm_clientIP
+				where charindex('.', left(clientIP, 4)) > 0
+					and charindex(':', clientIP) > 0
+					and isnumeric(left(clientIP, 1)) = 1
+					and (charindex(',', clientIP) = 0 or (charindex(':', clientIP) < charindex(',', clientIP)))
+					and octet1 is null
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 1, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 2, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 3, '.')) = 1
+					and isnumeric(weblogs.dbo.fn_returnListItem(left(clientIP, charindex(':', clientIP)-1), 4, '.')) = 1
+
+			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('dm_clientIP octets set (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
 
 			if object_id('tempdb..#newIPs') is not null
 				drop table #newIPs
@@ -1102,6 +1171,15 @@ begin
 			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values (left(@cThisMessage, 10000), @nUkeySource, @cWebserver)
 			insert into notification.dbo.notificationLog_stage (servername, severity, subject, message) values (@@servername, 2, 'pr_importweblogs error adding to dm_clientIP for ' + @cWebserver + '/' + convert(varchar(20), @nUkeySource), @cThisMessage)
 
+		end catch
+
+		-- classify the new addresses now (network type; datacenter addresses marked not human), so the
+		-- day's reports see them correctly instead of waiting for the daily bot detection job
+		begin try
+			exec dbo.pr_clientIP_classify @nBatchSize = 50000, @bNewOnly = 1
+		end try
+		begin catch
+			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values (left('Error classifying new client IPs: ' + isnull(ERROR_MESSAGE(), 'N/A'), 10000), @nUkeySource, @cWebserver)
 		end catch
 
 		-- *****************************************************************************************************************
@@ -1217,19 +1295,19 @@ begin
 		set lastCheck = getDate()
 		where ukey = @nUkeySource
 
-	if object_id('tempdb..##weblogs_preview_' + @cTimestamp) is null
+	if object_id('tempdb..##weblogs_preview_' + @cTimestamp) is not null
 	begin
 		set @cSQLString = 'drop table ##weblogs_preview_' + @cTimestamp
 		exec sp_executeSQL @cSQLString
 	end
 
-	if object_id('tempdb..##weblogs_stage_' + @cTimestamp) is null
+	if object_id('tempdb..##weblogs_stage_' + @cTimestamp) is not null
 	begin
 		set @cSQLString = 'drop table ##weblogs_stage_' + @cTimestamp
 		exec sp_executeSQL @cSQLString
 	end
 
-	if object_id('tempdb..##formatfile_' + @cTimestamp) is null
+	if object_id('tempdb..##formatfile_' + @cTimestamp) is not null
 	begin
 		set @cSQLString = 'drop table ##formatfile_' + @cTimestamp
 		exec sp_executeSQL @cSQLString

@@ -5,12 +5,15 @@
 -- settings, so that bots identified by new or changed rules are caught in old traffic too. Run
 -- daily by the "Monitor - Weblogs - Bot Detection" job.
 --
---   - First updates 'Bot Detection - Chrome Major Version' and '... Firefox Major Version' to the
---     most common major version among user agents first seen in the last 30 days, which is how
---     "outdated" is judged. They only move forward, by at most 12 versions a day.
+--   - First updates 'Bot Detection - Chrome Major Version', '... Firefox Major Version' and
+--     '... Safari Major Version' to the most common major version among user agents first seen
+--     in the last 30 days, which is how "outdated" is judged. They only move forward, by at most
+--     12 versions a day (Safari: 3).
 --   - Refreshes botCategory, botName, claimsFamily and ukey_rule on every user agent.
 --   - Sets isHuman = 0 where a user agent counted as human is now identified as a bot.
---   - Sets isMalicious = 1 where a user agent now matches a malicious rule.
+--   - Sets isMalicious = 1 where a user agent now matches a malicious rule, and back to 0 where
+--     it no longer does (a verified bot, say, flagged by an older, broader rule). isMalicious is
+--     what the firewall blocks, so it always follows the current rules.
 --   - With @bAllowReclassifyToHuman = 1, also sets isHuman = 1 where a user agent counted as a
 --     bot no longer matches any bot rule (after fixing a false positive, say). Off by default:
 --     this pass only ever removes traffic from the human counts.
@@ -33,7 +36,8 @@ as
 begin
 	set nocount on
 	declare @nChrome int, @nFirefox int, @nCurrentChrome int, @nCurrentFirefox int, @nBehind int, @bNonBrowser bit
-	declare @nNewBots int, @nNewMalicious int, @nNewHumans int = 0, @dNow datetime = getdate()
+	declare @nSafari int, @nCurrentSafari int, @nBehindMobile int, @nBehindSafari int
+	declare @nNewBots int, @nNewMalicious int, @nNoLongerMalicious int, @nNewHumans int = 0, @dNow datetime = getdate()
 
 	-- ********************************************************************************************
 	-- Current browser versions, from real traffic: the most common major version among user
@@ -42,6 +46,7 @@ begin
 	-- ********************************************************************************************
 	set @nCurrentChrome = dbo.fn_botSetting('Bot Detection - Chrome Major Version', 0)
 	set @nCurrentFirefox = dbo.fn_botSetting('Bot Detection - Firefox Major Version', 0)
+	set @nCurrentSafari = dbo.fn_botSetting('Bot Detection - Safari Major Version', 0)
 
 	select top 1 @nChrome = v.version
 		from dm_userAgent u (nolock)
@@ -57,6 +62,18 @@ begin
 		group by v.version
 		order by count(*) desc, v.version desc
 
+	-- Safari's own version is its "Version/" number; leave out Chromium browsers, Android's stock
+	-- browser (Version/4.0) and the iOS browsers built on Safari
+	select top 1 @nSafari = v.version
+		from dm_userAgent u (nolock)
+		cross apply (select dbo.fn_userAgentVersion(u.userAgent, 'Version/') as version) v
+		where u.dateAdded >= dateadd(day, -30, @dNow) and u.isHuman = 1 and v.version between 10 and 99
+			and u.userAgent like '%Version/%Safari/%' and u.userAgent not like '%Chrome/%'
+			and u.userAgent not like '%Chromium/%' and u.userAgent not like '%Android%'
+			and u.userAgent not like '%CriOS/%' and u.userAgent not like '%FxiOS/%' and u.userAgent not like '%EdgiOS/%'
+		group by v.version
+		order by count(*) desc, v.version desc
+
 	if @nChrome > @nCurrentChrome and (@nCurrentChrome = 0 or @nChrome <= @nCurrentChrome + 12)
 	begin
 		set @nCurrentChrome = @nChrome
@@ -69,7 +86,16 @@ begin
 		if @bPreview = 0
 			update notification.dbo.dm_settings set settingValue = convert(varchar(10), @nFirefox) where settingName = 'Bot Detection - Firefox Major Version'
 	end
-	set @nBehind = dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 24)
+	-- Safari moves about one version a year: only forward, at most 3 at a time
+	if @nSafari > @nCurrentSafari and (@nCurrentSafari = 0 or @nSafari <= @nCurrentSafari + 3)
+	begin
+		set @nCurrentSafari = @nSafari
+		if @bPreview = 0
+			update notification.dbo.dm_settings set settingValue = convert(varchar(10), @nSafari) where settingName = 'Bot Detection - Safari Major Version'
+	end
+	set @nBehind = dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 8)
+	set @nBehindMobile = dbo.fn_botSetting('Bot Detection - Outdated Mobile Browser Versions', 24)
+	set @nBehindSafari = dbo.fn_botSetting('Bot Detection - Outdated Safari Versions', 8)
 	set @bNonBrowser = case when dbo.fn_botSetting('Bot Detection - Non-Browser Clients Are Not Human', 1) = 1 then 1 else 0 end
 
 	-- ********************************************************************************************
@@ -130,15 +156,28 @@ begin
 			and not exists (select 1 from #matches m where m.ukey = u.ukey and m.ruleAction = 'allow')
 
 	-- 4. no rule: browsers too old to be real, non-browsers, bare user agents
+	-- (desktop browsers update themselves; phones and tablets get more slack)
 	update #ua
 		set isHuman = 0, isMalicious = 0, botCategory = 'outdated', botName = 'Outdated Chrome'
 		where isHuman is null and @nCurrentChrome > 0
-			and dbo.fn_userAgentVersion(userAgent, 'Chrome/') < @nCurrentChrome - @nBehind
+			and dbo.fn_userAgentVersion(userAgent, 'Chrome/') < @nCurrentChrome
+				- case when userAgent like '%Mobile%' or userAgent like '%Android%' then @nBehindMobile else @nBehind end
 
 	update #ua
 		set isHuman = 0, isMalicious = 0, botCategory = 'outdated', botName = 'Outdated Firefox'
 		where isHuman is null and @nCurrentFirefox > 0
-			and dbo.fn_userAgentVersion(userAgent, 'Firefox/') < @nCurrentFirefox - @nBehind
+			and dbo.fn_userAgentVersion(userAgent, 'Firefox/') < @nCurrentFirefox
+				- case when userAgent like '%Mobile%' or userAgent like '%Android%' then @nBehindMobile else @nBehind end
+
+	update #ua
+		set isHuman = 0, isMalicious = 0, botCategory = 'outdated', botName = 'Outdated Safari'
+		where isHuman is null and @nCurrentSafari > 0
+			and userAgent like '%Version/%Safari/%' and userAgent not like '%Chrome/%'
+			and userAgent not like '%Chromium/%' and userAgent not like '%Android%'
+			and userAgent not like '%CriOS/%' and userAgent not like '%FxiOS/%' and userAgent not like '%EdgiOS/%'
+			and dbo.fn_userAgentVersion(userAgent, 'Version/') < @nCurrentSafari
+				- case when userAgent like '%Mobile%' or userAgent like '%iPhone%' or userAgent like '%iPad%'
+					then @nBehindMobile else @nBehindSafari end
 
 	update #ua
 		set isHuman = 0, isMalicious = 0, botCategory = 'non-browser'
@@ -161,6 +200,7 @@ begin
 	begin
 		select
 			case when isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1 then 'newly malicious'
+				when d.isMalicious = 1 and u.isMalicious = 0 then 'no longer malicious'
 				when isnull(d.isHuman, 1) = 1 and u.isHuman = 0 then 'newly bot'
 				else 'back to human' end as change,
 			d.ukey, d.userAgent, d.dateAdded,
@@ -177,15 +217,18 @@ begin
 			join #ua u on u.ukey = d.ukey
 			left join dm_userAgentRule r (nolock) on r.ukey = u.ukey_rule
 			where (isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1)
+				or (d.isMalicious = 1 and u.isMalicious = 0)
 				or (isnull(d.isHuman, 1) = 1 and u.isHuman = 0)
 				or (@bAllowReclassifyToHuman = 1 and d.isHuman = 0 and u.isHuman = 1)
 			order by
 				case when isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1 then 1
-					when isnull(d.isHuman, 1) = 1 and u.isHuman = 0 then 2 else 3 end,
+					when d.isMalicious = 1 and u.isMalicious = 0 then 2
+					when isnull(d.isHuman, 1) = 1 and u.isHuman = 0 then 3 else 4 end,
 				u.botCategory, u.botName, d.userAgent
 
 		print 'Preview only, nothing changed. Chrome ' + convert(varchar(10), @nCurrentChrome)
-			+ ', Firefox ' + convert(varchar(10), @nCurrentFirefox) + ' would be the current versions.'
+			+ ', Firefox ' + convert(varchar(10), @nCurrentFirefox)
+			+ ', Safari ' + convert(varchar(10), isnull(@nCurrentSafari, 0)) + ' would be the current versions.'
 		return
 	end
 
@@ -218,6 +261,14 @@ begin
 		where isnull(d.isMalicious, 0) = 0 and u.isMalicious = 1
 	set @nNewMalicious = @@rowcount
 
+	-- no longer malicious under the current rules
+	update d
+		set isMalicious = 0
+		from dm_userAgent d
+		join #ua u on u.ukey = d.ukey
+		where d.isMalicious = 1 and u.isMalicious = 0
+	set @nNoLongerMalicious = @@rowcount
+
 	if @bAllowReclassifyToHuman = 1
 	begin
 		update d
@@ -230,6 +281,7 @@ begin
 
 	print convert(varchar(20), @nNewBots) + ' user agents newly identified as bots, '
 		+ convert(varchar(20), @nNewMalicious) + ' newly malicious, '
+		+ convert(varchar(20), @nNoLongerMalicious) + ' no longer malicious, '
 		+ convert(varchar(20), @nNewHumans) + ' moved back to human. Chrome '
 		+ convert(varchar(10), @nCurrentChrome) + ', Firefox ' + convert(varchar(10), @nCurrentFirefox) + '.'
 end

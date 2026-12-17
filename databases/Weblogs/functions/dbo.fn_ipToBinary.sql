@@ -3,11 +3,14 @@
 --
 -- An IPv4 or IPv6 address as 16 bytes, so that addresses of both kinds sort and compare in one
 -- column: IPv6 as is, IPv4 mapped into IPv6 (::ffff:a.b.c.d). Accepts compressed IPv6 (::),
--- an embedded IPv4 tail (::ffff:1.2.3.4), brackets and a zone suffix (%eth0). Returns NULL for
+-- an embedded IPv4 tail (::ffff:1.2.3.4), brackets and a zone suffix (%eth0), and a port on an
+-- IPv4 address or a bracketed IPv6 one (1.2.3.4:51234, [2001:db8::1]:443), as reverse proxies write
+-- them, and a whole X-Forwarded-For list (the first address is the client's). Returns NULL for
 -- anything that is not a valid address.
 --
 -- select dbo.fn_ipToBinary('66.249.66.1')          -- 0x00000000000000000000FFFF42F94201
 -- select dbo.fn_ipToBinary('2001:4860:4801:10::1')
+-- select dbo.fn_ipToBinary('203.0.113.10:59426')   -- the same as '203.0.113.10'
 -- ================================================================================================
 SET ANSI_NULLS ON
 GO
@@ -23,7 +26,15 @@ begin
 	declare @bV4 binary(16)
 
 	set @cIP = ltrim(rtrim(isnull(@cIP, '')))
-	set @cIP = replace(replace(@cIP, '[', ''), ']', '')
+	-- a whole X-Forwarded-For list ('client, proxy1, proxy2'), as older rows hold: the client
+	if charindex(',', @cIP) > 0
+		set @cIP = ltrim(rtrim(left(@cIP, charindex(',', @cIP) - 1)))
+	-- '[v6]' or '[v6]:port': the address inside the brackets
+	if left(@cIP, 1) = '[' and charindex(']', @cIP) > 2
+		set @cIP = substring(@cIP, 2, charindex(']', @cIP) - 2)
+	-- 'a.b.c.d:port', as a reverse proxy writes X-Forwarded-For: drop the port
+	if len(@cIP) - len(replace(@cIP, ':', '')) = 1 and charindex('.', @cIP) between 2 and charindex(':', @cIP)
+		set @cIP = left(@cIP, charindex(':', @cIP) - 1)
 	if charindex('%', @cIP) > 0
 		set @cIP = left(@cIP, charindex('%', @cIP) - 1)
 	if @cIP = ''

@@ -64,3 +64,10 @@ CREATE NONCLUSTERED INDEX [ix_dm_clientIP_classifiedDate] ON [dbo].[dm_clientIP]
 )
 INCLUDE([isBlocked], [networkType]) WITH (FILLFACTOR = 80) ON [PRIMARY]
 GO
+-- internal and network-type lookups (pr_mart_site)
+CREATE NONCLUSTERED INDEX [ix_clientIP_networkType_ukey] ON [dbo].[dm_clientIP]
+(
+	[networkType] ASC,
+	[ukey] ASC
+) WITH (FILLFACTOR = 80) ON [PRIMARY]
+GO

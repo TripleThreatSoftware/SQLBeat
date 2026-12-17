@@ -185,24 +185,29 @@ begin
 		('%Ai2Bot%', 'bot', 'ai', 'Ai2Bot', NULL, 80, NULL),
 		('%iaskspider%', 'bot', 'ai', 'iAsk', NULL, 80, NULL),
 		('%PhindBot%', 'bot', 'ai', 'PhindBot', NULL, 80, NULL),
-		-- link previews and social
-		('%facebookexternalhit%', 'bot', 'social', 'Facebook link preview', NULL, 80, NULL),
-		('%facebookcatalog%', 'bot', 'social', 'Facebook catalog', NULL, 80, NULL),
-		('%Twitterbot%', 'bot', 'social', 'Twitterbot', NULL, 80, NULL),
-		('%LinkedInBot%', 'bot', 'social', 'LinkedInBot', NULL, 80, NULL),
-		('%Slackbot%', 'bot', 'social', 'Slackbot', NULL, 80, NULL),
-		('%Slack-ImgProxy%', 'bot', 'social', 'Slack image proxy', NULL, 80, NULL),
-		('%Discordbot%', 'bot', 'social', 'Discordbot', NULL, 80, NULL),
-		('%TelegramBot%', 'bot', 'social', 'TelegramBot', NULL, 80, NULL),
-		('%WhatsApp/%', 'bot', 'social', 'WhatsApp link preview', NULL, 80, NULL),
-		('%Pinterestbot%', 'bot', 'social', 'Pinterestbot', NULL, 80, NULL),
-		('%redditbot%', 'bot', 'social', 'redditbot', NULL, 80, NULL),
-		('%Embedly%', 'bot', 'social', 'Embedly', NULL, 80, NULL),
-		('%Iframely%', 'bot', 'social', 'Iframely', NULL, 80, NULL),
-		('%SkypeUriPreview%', 'bot', 'social', 'Skype link preview', NULL, 80, NULL),
-		('%MicrosoftPreview%', 'bot', 'social', 'Microsoft link preview', NULL, 80, NULL),
-		('%vkShare%', 'bot', 'social', 'VK link preview', NULL, 80, NULL),
-		('%Mastodon/%', 'bot', 'social', 'Mastodon link preview', NULL, 80, NULL),
+		-- link previews and social: bots, but fetching pages people share; never malicious ('allow')
+		('%facebookexternalhit%', 'allow', 'social', 'Facebook link preview', NULL, 80, NULL),
+		('%facebookcatalog%', 'allow', 'social', 'Facebook catalog', NULL, 80, NULL),
+		('%Twitterbot%', 'allow', 'social', 'Twitterbot', NULL, 80, NULL),
+		('%LinkedInBot%', 'allow', 'social', 'LinkedInBot', NULL, 80, NULL),
+		('%Slackbot%', 'allow', 'social', 'Slackbot', NULL, 80, NULL),
+		('%Slack-ImgProxy%', 'allow', 'social', 'Slack image proxy', NULL, 80, NULL),
+		('%Discordbot%', 'allow', 'social', 'Discordbot', NULL, 80, NULL),
+		('%TelegramBot%', 'allow', 'social', 'TelegramBot', NULL, 80, NULL),
+		('%WhatsApp/%', 'allow', 'social', 'WhatsApp link preview', NULL, 80, NULL),
+		('%Pinterestbot%', 'allow', 'social', 'Pinterestbot', NULL, 80, NULL),
+		('%redditbot%', 'allow', 'social', 'redditbot', NULL, 80, NULL),
+		('%Embedly%', 'allow', 'social', 'Embedly', NULL, 80, NULL),
+		('%Iframely%', 'allow', 'social', 'Iframely', NULL, 80, NULL),
+		('%SkypeUriPreview%', 'allow', 'social', 'Skype link preview', NULL, 80, NULL),
+		('%MicrosoftPreview%', 'allow', 'social', 'Microsoft link preview', NULL, 80, NULL),
+		('%vkShare%', 'allow', 'social', 'VK link preview', NULL, 80, NULL),
+		('%Mastodon/%', 'allow', 'social', 'Mastodon link preview', NULL, 80, NULL),
+		('%meta-externalagent%', 'allow', 'social', 'Meta-ExternalAgent', NULL, 90, NULL),
+		('%meta-externalfetcher%', 'allow', 'social', 'Meta-ExternalFetcher', NULL, 90, NULL),
+		('%meta-webindexer%', 'allow', 'social', 'Meta web indexer', NULL, 90, NULL),
+		('%HubSpot%', 'allow', 'social', 'HubSpot', NULL, 80, NULL),
+		('Amazon[+ ]Simple[+ ]Notification[+ ]Service%', 'allow', 'fetcher', 'Amazon SNS', NULL, 80, 'Notifications sent to your own endpoints'),
 		-- SEO tools
 		('%SemrushBot%', 'bot', 'seo', 'SemrushBot', NULL, 80, NULL),
 		('%AhrefsBot%', 'bot', 'seo', 'AhrefsBot', NULL, 80, NULL),
@@ -249,6 +254,11 @@ begin
 		('%Playwright%', 'bot', 'headless', 'Playwright', NULL, 80, NULL),
 		('%Selenium%', 'bot', 'headless', 'Selenium', NULL, 80, NULL),
 		('%Cypress/%', 'bot', 'headless', 'Cypress', NULL, 80, NULL),
+		-- a crawler's name added inside Chrome's "(KHTML, like Gecko; ...)", which browsers never do
+		-- (lower priority, so bingbot and other named bots that do this keep their own rules)
+		('%KHTML,[+ ]like[+ ]Gecko;%', 'bot', 'generic', 'Named crawler in a browser user agent', NULL, 40, NULL),
+		-- commercial crawlers copying whole catalogs: malicious, so they're blocked
+		('%GeedoShopProductFinder%', 'malicious', 'generic', 'Geedo shop product finder', NULL, 90, 'Crawls whole product catalogs'),
 		-- HTTP libraries and command-line tools
 		('%Go-http-client%', 'bot', 'library', 'Go http client', NULL, 80, NULL),
 		('%okhttp%', 'bot', 'library', 'OkHttp', NULL, 80, NULL),
@@ -311,6 +321,13 @@ begin
 		-- browsers retired years ago: almost always a bot pretending
 		('%MSIE+%', 'bot', 'outdated', 'Internet Explorer', NULL, 20, 'IE is retired; real visitors are vanishingly rare'),
 		('%Trident/%', 'bot', 'outdated', 'Internet Explorer', NULL, 20, 'IE is retired; real visitors are vanishingly rare'),
+		('Opera/%', 'bot', 'outdated', 'Opera (Presto)', NULL, 20, 'Opera 12 and earlier, retired in 2013'),
+		('%Windows[+ ]NT[+ ]5.%', 'bot', 'outdated', 'Windows XP', NULL, 20, 'No current browser runs on Windows XP'),
+		-- stops at "AppleWebKit/537.36": real browsers always go on to name themselves
+		('%AppleWebKit/[0-9][0-9][0-9].[0-9][0-9]', 'bot', 'generic', 'Truncated browser user agent', NULL, 30, 'Ends at AppleWebKit/'),
+		-- SQL injection in the user agent (also caught by pr_maintainIPBlockList)
+		('''%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Starts with a quote'),
+		('%[+ ]union[+ ]%select%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'UNION ... SELECT'),
 		-- your own crawlers: bots, never malicious
 		('%ItchyCody%', 'allow', 'own', 'ItchyCody', NULL, 100, 'TTS crawler'),
 		-- people, whatever else matches
@@ -339,6 +356,14 @@ begin
 		from @tRules t
 		where not exists (select 1 from dm_userAgentRule r (nolock) where r.pattern = t.pattern and r.ruleAction = t.ruleAction)
 
+	-- seed rules dropped or changed in this version (e.g. 'bot' that became 'allow'): switch them off.
+	-- Rules you added yourself (isSeed = 0) are never touched.
+	update r
+		set isEnabled = 0, dateModified = getdate()
+		from dm_userAgentRule r
+		where r.isSeed = 1 and r.isEnabled = 1
+			and not exists (select 1 from @tRules t where t.pattern = r.pattern and t.ruleAction = r.ruleAction)
+
 	-- ********************************************************************************************
 	-- Network types by ASN: the largest residential, mobile and hosting networks
 	-- ********************************************************************************************
@@ -355,6 +380,22 @@ begin
 		(47583, 'datacenter', 'Hostinger'), (36352, 'datacenter', 'ColoCrossing'), (53667, 'datacenter', 'FranTech / BuyVM'),
 		(212238, 'datacenter', 'Datacamp'), (35916, 'datacenter', 'MultaCom'), (46606, 'datacenter', 'Unified Layer'),
 		(26496, 'datacenter', 'GoDaddy'), (40021, 'datacenter', 'Contabo US'), (49981, 'datacenter', 'WorldStream'),
+		-- hosting networks seen in December 2026 traffic
+		(4229, 'datacenter', 'Zenlayer'), (21859, 'datacenter', 'Zenlayer'), (62610, 'datacenter', 'Zenlayer'),
+		(150436, 'datacenter', 'BytePlus'), (45090, 'datacenter', 'Tencent Cloud'),
+		(62240, 'datacenter', 'Clouvider'), (60068, 'datacenter', 'Datacamp'),
+		(394380, 'datacenter', 'Leaseweb USA'), (395954, 'datacenter', 'Leaseweb USA'), (396362, 'datacenter', 'Leaseweb USA'),
+		(393886, 'datacenter', 'Leaseweb USA'), (205544, 'datacenter', 'Leaseweb UK'), (32613, 'datacenter', 'Leaseweb Canada'),
+		(207990, 'datacenter', 'HostRoyale'), (203020, 'datacenter', 'HostRoyale'),
+		(401152, 'datacenter', 'Ace Data Centers'), (11798, 'datacenter', 'Ace Data Centers'), (25868, 'datacenter', 'Ace Data Centers'),
+		(26519, 'datacenter', 'Ace Data Centers'), (26639, 'datacenter', 'Ace Data Centers'), (26643, 'datacenter', 'Ace Data Centers'),
+		(30058, 'datacenter', 'FDCservers'), (207957, 'datacenter', 'SERV.HOST'), (19318, 'datacenter', 'Interserver'),
+		(54290, 'datacenter', 'HostPapa'), (32934, 'datacenter', 'Meta crawlers'), (211590, 'datacenter', 'Bucklog'),
+		(206092, 'datacenter', 'F.N.S. Holdings'), (29066, 'datacenter', 'velia.net'), (50300, 'datacenter', 'CustodianDC'),
+		(197170, 'datacenter', 'TechTies'), (29134, 'datacenter', 'Webglobe'), (218688, 'datacenter', 'WULDI'),
+		-- consumer networks seen in December 2026 traffic
+		(45899, 'residential', 'VNPT'), (7552, 'residential', 'Viettel'), (22927, 'residential', 'Telefonica de Argentina'),
+		(27699, 'residential', 'Telefonica Brasil'), (6079, 'residential', 'RCN'),
 		-- privacy relays and consumer VPN egress: many people behind shared addresses
 		(13335, 'privacy-relay', 'Cloudflare (WARP, Private Relay)'),
 		-- business security proxies: people, but at work
@@ -402,7 +443,8 @@ begin
 		('MOBILE', 'mobile', 60), ('WIRELESS', 'mobile', 60), ('CELLULAR', 'mobile', 60),
 		('BROADBAND', 'residential', 40), ('CABLE', 'residential', 40), ('DSL', 'residential', 40), ('FIBER', 'residential', 30),
 		('FIBRE', 'residential', 30), ('TELECOM', 'residential', 20), ('TELEKOM', 'residential', 20), ('TELECOMUNICA', 'residential', 20),
-		('INTERNET SERVICE', 'residential', 20), ('RESIDENTIAL', 'residential', 50)
+		('INTERNET SERVICE', 'residential', 20), ('RESIDENTIAL', 'residential', 50),
+		('IDC', 'datacenter', 85)	-- Chinese hosting networks (e.g. "CHINANET ... IDC network")
 
 	update k
 		set networkType = t.networkType, priority = t.priority
@@ -423,7 +465,13 @@ begin
 		from (values
 			('Bot Detection - Unblock Residential After Days', '30'),
 			('Bot Detection - Datacenter IPs Are Not Human', '1'),
-			('Bot Detection - Outdated Browser Versions', '24'),
+			('Bot Detection - Outdated Browser Versions', '8'),
+			('Bot Detection - Outdated Mobile Browser Versions', '24'),
+			('Bot Detection - Outdated Safari Versions', '8'),
+			('Bot Detection - Safari Major Version', '0'),
+			('Bot Detection - Require Engagement', '1'),
+			('Bot Detection - Farm Agent Addresses', '25'),
+			('Bot Detection - Farm Agent Engaged Percent', '20'),
 			('Bot Detection - Reclassify IP After Days', '7'),
 			('Bot Detection - Chrome Major Version', '0'),
 			('Bot Detection - Firefox Major Version', '0'),

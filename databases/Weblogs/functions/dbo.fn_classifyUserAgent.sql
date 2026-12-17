@@ -13,9 +13,11 @@
 --      isMalicious: a 'malicious' rule matches, it claims no verifiable operator (those are
 --      checked by address instead), and no 'allow' rule matches.
 --   4. No rule matches: still a bot when it is
---        outdated     Chrome or Firefox more than 'Bot Detection - Outdated Browser Versions'
---                     major versions behind the current one (tracked from real traffic by
---                     pr_userAgents_reclassify)
+--        outdated     Chrome, Firefox or Safari too many major versions behind the current one
+--                     (tracked from real traffic by pr_userAgents_reclassify): on desktops more
+--                     than 'Bot Detection - Outdated Browser Versions' (8; Safari: 'Outdated
+--                     Safari Versions', 8), on phones and tablets more than 'Outdated Mobile
+--                     Browser Versions' (24)
 --        non-browser  not a browser at all (no Mozilla/ or Opera/ prefix), unless 'Bot
 --                     Detection - Non-Browser Clients Are Not Human' is 0
 --        library      shorter than 25 characters, like a bare "Mozilla/5.0"
@@ -76,7 +78,13 @@ begin
 	end
 
 	-- 4. no rule: browsers too old to be real, non-browsers, bare user agents
-	set @nBehind = dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 24)
+	-- Desktop browsers update themselves, so one more than a few versions behind is almost always
+	-- a bot reusing an old user agent. Phones and tablets update less reliably and get more slack.
+	declare @bMobile bit = case when @cUA like '%Mobile%' or @cUA like '%Android%'
+		or @cUA like '%iPhone%' or @cUA like '%iPad%' then 1 else 0 end
+	set @nBehind = case when @bMobile = 1
+		then dbo.fn_botSetting('Bot Detection - Outdated Mobile Browser Versions', 24)
+		else dbo.fn_botSetting('Bot Detection - Outdated Browser Versions', 8) end
 
 	set @nVersion = dbo.fn_userAgentVersion(@cUA, 'Chrome/')
 	set @nCurrent = dbo.fn_botSetting('Bot Detection - Chrome Major Version', 0)
@@ -92,6 +100,22 @@ begin
 	begin
 		insert into @tResult values (0, 0, 'outdated', 'Outdated Firefox', NULL, NULL)
 		return
+	end
+
+	-- Safari: its "Version/" number is Safari's own version. (Android's stock browser also says
+	-- Version/4.0, and the iOS browsers built on Safari carry their own tokens, so they're left out.)
+	if @cUA like '%Version/%Safari/%'
+		and @cUA not like '%Chrome/%' and @cUA not like '%Chromium/%' and @cUA not like '%Android%'
+		and @cUA not like '%CriOS/%' and @cUA not like '%FxiOS/%' and @cUA not like '%EdgiOS/%'
+	begin
+		set @nVersion = dbo.fn_userAgentVersion(@cUA, 'Version/')
+		set @nCurrent = dbo.fn_botSetting('Bot Detection - Safari Major Version', 0)
+		if @nCurrent > 0 and @nVersion < @nCurrent - case when @bMobile = 1 then @nBehind
+				else dbo.fn_botSetting('Bot Detection - Outdated Safari Versions', 8) end
+		begin
+			insert into @tResult values (0, 0, 'outdated', 'Outdated Safari', NULL, NULL)
+			return
+		end
 	end
 
 	if dbo.fn_botSetting('Bot Detection - Non-Browser Clients Are Not Human', 1) = 1
