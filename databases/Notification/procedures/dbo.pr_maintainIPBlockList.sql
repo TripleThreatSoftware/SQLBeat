@@ -1,4 +1,4 @@
-/****** Object:  StoredProcedure [dbo].[pr_maintainIPBlockList]    Script Date: 11/6/2026 9:52:52 AM ******/
+/****** Object:  StoredProcedure [dbo].[pr_maintainIPBlockList]    Script Date: 12/19/2026 10:20:30 AM ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -24,10 +24,15 @@ GO
 -- mobile addresses once they have been clean for a while.
 --
 -- exec pr_maintainIPBlockList
--- exec pr_maintainIPBlockList @bPreview = 1	-- changes nothing: lists the addresses that would be
---                                              -- newly blocked, stay blocked, or leave the list
+-- select top 1000 * from maliciousIPs a join maliciousIPReasons b on a.ukey = b.ukey_maliciousIP order by a.ymd desc
+
+-- select * from maliciousIPs where ipAddress = '95.108.213.219'
+-- select * from maliciousIPReasons where ukey_maliciousIP = 4661
+
+-- select * from notificationLog where subject like '%ip%blocked%' order by ymd desc
+-- select * from notificationLog_stage where subject like '%ip%blocked%' order by ymd desc
 -- ================================================================================================
-CREATE procedure [dbo].[pr_maintainIPBlockList] (@bPreview bit = 0)
+CREATE procedure [dbo].[pr_maintainIPBlockList]
 as
 begin
 	-- return
@@ -36,6 +41,21 @@ begin
 	declare @cSubject varchar(500)
 	declare @cBody varchar(max)
 	declare @cMissingLists varchar(4000)
+	declare @dRunStart dateTime = getDate()
+	declare @nWeblogTimeZoneHourOffset int = 0
+
+	set @nWeblogTimeZoneHourOffset = datediff(hour, GETUTCDATE(), getDate())
+
+	--declare @dNewestWeblog dateTime = (select max(ymd) from weblogs.dbo.v_fact_weblogs_all a (nolock))
+
+	---- in this case weblogs are being written in a different timezone
+	--if @dNewestWeblog > getDate()
+	--begin
+	--	--select @dNewestWeblog, getDate()
+	--	set @nWeblogTimeZoneHourOffset = datediff(hour, GETUTCDATE(), getDate())
+
+	--	--select @nWeblogTimeZoneHourOffset
+	--end
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
@@ -54,44 +74,30 @@ begin
 
 	if @cMissingLists is not null
 	begin
-		if @bPreview = 1
-			select 'WARNING: a real run would stop here and change nothing, because these verified bot lists are missing or stale. '
-				+ 'Run exec Weblogs.dbo.pr_ipLists_refresh, or disable a list you don''t need. Addresses on them are NOT exempt in this preview.' as warning,
-				@cMissingLists as lists
-		else
+
+		-- this runs every few minutes, so alert at most every 6 hours; and don't fail the job step,
+		-- so the job's other steps keep running
+		if not exists (select 1 from notification.dbo.notificationLog_stage (nolock)
+				where subject like 'IP block list NOT updated%' and ymd >= dateadd(hour, -6, getDate()))
+			and not exists (select 1 from notification.dbo.notificationLog (nolock)
+				where subject like 'IP block list NOT updated%' and ymd >= dateadd(hour, -6, getDate()))
 		begin
-			-- this runs every few minutes, so alert at most every 6 hours; and don't fail the job step,
-			-- so the job's other steps keep running
-			if not exists (select 1 from notification.dbo.notificationLog_stage (nolock)
-					where subject like 'IP block list NOT updated%' and ymd >= dateadd(hour, -6, getDate()))
-				and not exists (select 1 from notification.dbo.notificationLog (nolock)
-					where subject like 'IP block list NOT updated%' and ymd >= dateadd(hour, -6, getDate()))
-			begin
-				set @cSubject = 'IP block list NOT updated @ ' + convert(varchar(20), getDate(), 120)
-				set @cBody = 'pr_maintainIPBlockList is stopping without changing maliciousIPs, so the firewall keeps its current list '
-					+ 'and new attacks are not being blocked. These verified bot lists are missing or stale, and their crawlers '
-					+ 'could otherwise be blocked:<br>' + @cMissingLists
-					+ '<br>Check Weblogs.dbo.dm_ipListSource (lastStatus) and run exec Weblogs.dbo.pr_ipLists_refresh.'
-				insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message) values (@@servername, 3, @cSubject, left(@cBody, 8000))
-			end
-			print 'pr_maintainIPBlockList: verified bot lists missing or stale (' + @cMissingLists + '). maliciousIPs not changed.'
-			return
+			set @cSubject = 'IP block list NOT updated @ ' + convert(varchar(20), getDate(), 120)
+			set @cBody = 'pr_maintainIPBlockList is stopping without changing maliciousIPs, so the firewall keeps its current list '
+				+ 'and new attacks are not being blocked. These verified bot lists are missing or stale, and their crawlers '
+				+ 'could otherwise be blocked:<br>' + @cMissingLists
+				+ '<br>Check Weblogs.dbo.dm_ipListSource (lastStatus) and run exec Weblogs.dbo.pr_ipLists_refresh.'
+			insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message) values (@@servername, 3, @cSubject, left(@cBody, 8000))
 		end
+		print 'pr_maintainIPBlockList: verified bot lists missing or stale (' + @cMissingLists + '). maliciousIPs not changed.'
+		return
+
 	end
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
 	-- Malicious UserAgents
-
-	-- (in a preview these count as malicious below, without being marked)
-	if @bPreview = 0
-	update weblogs.dbo.dm_useragent
-		set isMalicious = 1
-		where isMalicious = 0
-			and (
-				left(userAgent, 1) in ('''')
-				or userAgent like '% union %'
-				)
+	
 
 	if object_id('tempdb..#useragents') is not null
 		drop table #useragents
@@ -102,21 +108,20 @@ begin
 		count(*) as numRequests,
 		min(d.uriStem + case when isnull(a.querystring, '') <> '-' then isnull('?' + a.querystring, '') else '' end) as ex1,
 		max(d.uriStem + case when isnull(a.querystring, '') <> '-' then isnull('?' + a.querystring, '') else '' end) as ex2,
-		min(a.ymd) as minYMD,
-		max(a.ymd) as maxYMD,
+		min(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as minYMD,
+		max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as maxYMD,
 		min(b.userAgent) as minAgent,
 		max(b.userAgent) as maxAgent
 		into #useragents
 		-- select *
 		from weblogs.dbo.v_fact_weblogs_all a (nolock)
 		join weblogs.dbo.dm_useragent b (nolock) on a.ukey_userAgent = b.ukey
-			and (b.isMalicious = 1
-				or (@bPreview = 1 and (left(b.userAgent, 1) in ('''') or b.userAgent like '% union %')))
+			and b.isMalicious = 1
 		join weblogs.dbo.dm_clientIP c (nolock) on a.ukey_clientIP = c.ukey
 		join weblogs.dbo.dm_uristem d (nolock) on a.ukey_uriStem = d.ukey
-		where ymd >= dateadd(week, -3, getDate())
+		where a.ymd >= dateadd(week, -3, getDate())
 		group by c.clientIP
-		order by max(ymd) desc
+		order by max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) desc
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
@@ -141,104 +146,6 @@ begin
 		group by rtrim(ltrim(replace(replace(substring(logMessage, charindex('CLIENT:', logMessage), 100), 'CLIENT: ', ''), ']', '')))
 		order by max(ymd) desc
 
-	-- ********************************************************************************************************************
-	-- ********************************************************************************************************************
-	-- catalog all requested pages
-
-	--if object_id('tempdb..#maliciousURIStems') is not null
-	--	drop table #maliciousURIStems
-
-	--select distinct ukey_uriStem, ukey_site, convert(bit, 1) as isMalicious
-	--	into #maliciousURIStems
-	--	from weblogs.dbo.v_fact_weblogs_all a (nolock)
-	--	where a.ymd >= dateadd(week, -3, getDate())
-
-	-- ********************************************************************************************************************
-	-- ********************************************************************************************************************
-
---	if object_id('tempdb..#filesToImport') is not null
---		drop table #filesToImport
-
---	create table #filesToImport (ukey int identity, dirString varchar(500), fileName varchar(500), directory varchar(500), filePath varchar(500), fileDate dateTime, fileSize bigint, dirGUID uniqueIdentifier)
---	create clustered index ix_tmp_filesToImport_ukey on #filesToImport (ukey) with fillfactor = 60
-
---	exec weblogs.dbo.pr_recurseDirectories '\\web02\c$\inetpub'
-
---	delete from #filesToImport where not directory like '%wwwroot%'
---	delete from #filesToImport where fileName like '%.config'
---	delete from #filesToImport where fileName like '%.vb'
---	delete from #filesToImport where fileName like '%.cs'
---	delete from #filesToImport where fileName like '%.cache'
---	delete from #filesToImport where fileName like '%.dll'
---	delete from #filesToImport where fileName like '%.pdb'
---	delete from #filesToImport where fileName like '%.log'
---	delete from #filesToImport where fileName like '%.json'
---	delete from #filesToImport where fileName like '%.sln'
---	delete from #filesToImport where fileName like '%.lst'
---	delete from #filesToImport where fileName like '%csproj%'
---	delete from #filesToImport where fileName like '%.master'
---	delete from #filesToImport where fileName like '%.editorconfig'
---	delete from #filesToImport where fileName in ('apphost.exe')
---	delete from #filesToImport where fileSize = 0
-
---	delete from #filesToImport where fileName is null
-
---	--select replace(replace(filePath, '\\web02\c$\inetpub', ''), '\', '/'), * from #filesToImport
-
---	update #maliciousURIStems
---		set isMalicious = 0
---		from #maliciousURIStems a
---		join weblogs.dbo.dm_uriStem b (nolock) on a.ukey_uristem = b.ukey
---		join #filesToImport c on b.uriStem = replace(replace(replace(replace(replace(replace(replace(replace(replace(
---			c.filePath, '\\web02\c$\inetpub\wwwroot_triplethreatsoftware\', '/'),
---			'\\web02\c$\inetpub\wwwroot_simpledance\', '/'),
---			'\\web02\c$\inetpub\wwwroot_sqlbeat\', '/'),
---			'\\web02\c$\inetpub\wwwroot_sqlbeat_api\', '/'),
---			'\\web02\c$\inetpub\wwwroot_sqlfed\', '/'),
---			'\\web02\c$\inetpub\wwwroot_sqlbeatdev\', '/'),
---			'\\web02\c$\inetpub\wwwroot_shopdap\', '/'),
---			'\\web02\c$\inetpub\wwwroot_itchycody\', '/'),
---			'\', '/')
---		join weblogs.dbo.dm_sites d (nolock) on a.ukey_site = d.ukey
---		where (filePath like '\\web02\c$\inetpub\wwwroot\%' and d.webserverservice = 'w3svc1')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_triplethreatsoftware\%' and d.webserverservice = 'w3svc2')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_simpledance\%' and d.webserverservice = 'w3svc3')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_sqlbeat\%' and d.webserverservice = 'w3svc4')
---			--or (filePath like '\\web02\c$\inetpub\wwwroot_\%' and d.webserverservice = 'w3svc5')
---			--or (filePath like '\\web02\c$\inetpub\wwwroot_\%' and d.webserverservice = 'w3svc6')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_sqlbeat_api\%' and d.webserverservice = 'w3svc7')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_sqlfed\%' and d.webserverservice = 'w3svc8')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_sqlbeatdev\%' and d.webserverservice = 'w3svc9')
---			--or (filePath like '\\web02\c$\inetpub\wwwroot_\%' and d.webserverservice = 'w3svc10')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_shopdap\%' and d.webserverservice = 'w3svc11')
---			--or (filePath like '\\web02\c$\inetpub\wwwroot_\%' and d.webserverservice = 'w3svc12')
---			or (filePath like '\\web02\c$\inetpub\wwwroot_itchycody\%' and d.webserverservice = 'w3svc13')
-
---	update #maliciousURIStems
---		set isMalicious = 0
---		from #maliciousURIStems a
---		join weblogs.dbo.dm_uriStem b (nolock) on a.ukey_uristem = b.ukey
---		where uriStem = '/'
---			or uriStem like '/.well-known/%'
---			or uriStem like '%.png'
---			or uriStem like '%.jpg'
---			or uriStem like '%.gif'
---			or uriStem like '%.pdf'
---			or uriStem like '%.ico'
---			or (uriStem like '/products/%' and ukey_site = 10)
---			or uriStem in ('/about-studio-manager-backup-and-networking.aspx', '/about-studio-manager-classes.aspx', '/about-studio-manager-inventory.aspx',  '/about-studio-manager-reporting.aspx',
---					'/about-studio-manager-sessions.aspx', '/about-studio-manager-students-and-families.aspx', '/about-studio-manager-vendors-and-costumes.aspx', '/about-studio-manager.aspx',
---					'/aboutus.aspx', '/robots.txt', '/webresource.axd', '/ScriptResource.axd', '/sitemap.xml', '/index.html', '/index.htm', '/default.aspx', '/sitemap.txt', '/sitemap', '/news.html',
---					'/ads.txt', '/sql-server-database-monitoring/user-defined-alerts-and-dashboards.aspx', '/styles.css', '/faq.aspx', '/sitemaps.xml', '/services.html', '/blog.html',
---					'/sql-server-database-monitoring/sql-monitoring.aspx', '/newuser.aspx', '/ER.html', '/basicRC.html', '/apple-app-site-association', '/login.aspx', '/sitemap_index.xml')
-
-----	select uriStem, count(distinct ukey_site) as numSites
-----		from #maliciousURIStems a
-----		join weblogs.dbo.dm_uristem b on a.ukey_uristem = b.ukey
-----		where isMalicious = 1
-------			and uristem = '/assets/favicon.png'
-----		group by uriStem
-----		order by uriStem
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
@@ -250,8 +157,8 @@ begin
 	select
 		b.clientIP as ipAddress,
 		count(*) as numAttempts,
-		min(ymd) as minYMD,
-		max(ymd) as maxYMD,
+		min(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as minYMD,
+		max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as maxYMD,
 		max(c.uriStem) as maxURI,
 		max(a.queryString) as maxQuerystring
 		into #maliciousRequests
@@ -278,7 +185,7 @@ begin
 					or charindex('xor', c.uristem) > 0
 					or charindex('../', a.querystring) > 0
 					or charindex('array', a.querystring) > 0
-					or charindex('function', a.querystring) > 0
+					--or charindex('function', a.querystring) > 0
 					or charindex('php:', a.querystring) > 0
 					or charindex('action=', a.querystring) > 0
 					or charindex('username', a.querystring) > 0
@@ -293,7 +200,7 @@ begin
 					)
 				)
 		group by b.clientIP
-		order by max(ymd) desc
+		order by max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) desc
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
@@ -305,8 +212,8 @@ begin
 	select
 		c.clientIP as ipAddress,
 		count(*) as numAttempts,
-		min(a.ymd) as minYMD,
-		max(a.ymd) as maxYMD,
+		min(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as minYMD,
+		max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as maxYMD,
 		'Claims ' + max(b.claimsFamily) + ' from ' + isnull(max(c.networkName), 'an unlisted address') as example1,
 		max(b.userAgent) as example2
 		into #impersonators
@@ -317,13 +224,11 @@ begin
 			and c.classifiedDate is not null
 			and isnull(c.ipListFamily, '') <> b.claimsFamily
 			and isnull(c.networkType, '') not in ('private', 'allow')
+		join weblogs.dbo.dm_ipListSource s (nolock) on s.listFamily = b.claimsFamily
+			and s.isEnabled = 1
+			and s.category in ('search', 'ai', 'fetcher', 'monitoring')
+			and s.lastSuccess is not null
 		where a.ymd >= dateadd(week, -3, getDate())
-			and exists (
-				select 1 from weblogs.dbo.dm_ipListSource s (nolock)
-					where s.listFamily = b.claimsFamily
-						and s.isEnabled = 1
-						and s.category in ('search', 'ai', 'fetcher', 'monitoring')
-						and s.lastSuccess is not null)
 		group by c.clientIP
 
 --select * from #hackattempts where ipAddress like '10.%' or ipAddress like '172.%' or ipAddress like '192.168%'
@@ -335,8 +240,11 @@ begin
 	-- ********************************************************************************************************************
 	-- combine the two
 
+	if object_id('tempdb..#maliciousIPs') is not null
+		drop table #maliciousIPs
+
 	-- the new list is built in #maliciousIPs, so a preview can compare it with the current one
-	create table #maliciousIPs (ipAddress varchar(100), minYMD dateTime, maxYMD dateTime, example1 varchar(8000), example2 varchar(8000), reason varchar(30))
+	create table #maliciousIPs (ipAddress varchar(100), minYMD dateTime, maxYMD dateTime, example1 varchar(8000), example2 varchar(8000), reason varchar(30), ukey_maliciousIP bigint)
 
 	-- reason: the most recent kind of evidence (ties: the first listed)
 	insert into #maliciousIPs (ipAddress, minYMD, maxYMD, example1, example2, reason)
@@ -378,120 +286,268 @@ begin
 		from #maliciousIPs
 		where weblogs.dbo.fn_ipListMatch(weblogs.dbo.fn_ipToBinary(ipAddress), 'private,allow,search,ai,fetcher,monitoring') is not null
 
-	-- ********************************************************************************************************************
-	-- ********************************************************************************************************************
-	-- preview: compare with the current list and stop. Nothing is written.
 
-	if @bPreview = 1
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- swap in the new list, keeping prior list as maliciousIPs_old for the alerts below
+
+	--if object_id('maliciousIPs') is not null
+	--begin
+	--	if object_id('maliciousIPs_old') is not null
+	--		drop table maliciousIPs_old
+
+	--	select * into maliciousIPs_old from maliciousIPs
+
+	--	drop table maliciousIPs
+	--	drop table maliciousIPReasons
+	--end
+
+	if not exists (select top 1 id from sysobjects where name = 'maliciousIPs')
 	begin
-		if object_id('maliciousIPs') is null	-- the first run: everything is new
-		begin
-			select 'newly blocked' as change, n.ipAddress, n.reason, n.minYMD, n.maxYMD, n.example1, n.example2,
-					c.networkType, c.networkName, c.asn, c.isBlocked as isBlocked_now, c.blockReason as blockReason_now
-				from #maliciousIPs n
-				left join weblogs.dbo.dm_clientIP c (nolock) on c.clientIP = n.ipAddress
-				order by n.reason, n.maxYMD desc
-			print 'Preview only, nothing changed.'
-			return
-		end
-
-		select x.change, x.ipAddress, x.reason, x.minYMD, x.maxYMD, x.example1, x.example2,
-				c.networkType, c.networkName, c.asn, c.isBlocked as isBlocked_now, c.blockReason as blockReason_now
-			from (
-				select case when o.ipAddress is null then 'newly blocked' else 'still blocked' end as change,
-						n.ipAddress, n.reason, n.minYMD, n.maxYMD, n.example1, n.example2
-					from #maliciousIPs n
-					left join maliciousIPs o (nolock) on o.ipAddress = n.ipAddress
-				union all
-				select 'leaves the list', o.ipAddress, o.reason, o.minYMD, o.maxYMD, o.example1, o.example2
-					from maliciousIPs o (nolock)
-					where not exists (select 1 from #maliciousIPs n where n.ipAddress = o.ipAddress)
-				) x
-			left join weblogs.dbo.dm_clientIP c (nolock) on c.clientIP = x.ipAddress
-			order by case x.change when 'newly blocked' then 1 when 'leaves the list' then 2 else 3 end, x.reason, x.maxYMD desc
-
-		print 'Preview only, nothing changed.'
-		return
+		create table maliciousIPs (ymd dateTime default getDate(), ukey bigint identity, ukey_clientIP bigint, ipAddress varchar(100), isMalicious bit default 0, detectedCount int default 0, 
+			lastMaliciousYMD dateTime, notMaliciousYMD dateTime, reactivatedYMD dateTime)
+		create clustered index ix_maliciousIPs_ukey on maliciousIPs (ukey) with fillfactor = 60
+		create index ix_maliciousIPs_ipAddress_ukey on maliciousIPs (ipAddress, ukey) with fillfactor = 60
 	end
 
-	-- ********************************************************************************************************************
-	-- ********************************************************************************************************************
-	-- swap in the new list, keeping yesterday's as maliciousIPs_old for the alerts below
-
-	if object_id('maliciousIPs') is not null
+	if not exists (select top 1 id from sysobjects where name = 'maliciousIPReasons')
 	begin
-		if object_id('maliciousIPs_old') is not null
-			drop table maliciousIPs_old
-
-		select * into maliciousIPs_old from maliciousIPs (nolock)
-
-		drop table maliciousIPs
+		create table maliciousIPReasons (ymd dateTime default getDate(), ukey bigint identity, ukey_maliciousIP bigint, minYMD dateTime, maxYMD dateTime, example1 varchar(8000), example2 varchar(8000), reason varchar(30))
+		create clustered index ix_maliciousIPReasons_ukey on maliciousIPReasons (ukey) with fillfactor = 60
+		create index ix_maliciousIPReasons_maliciousIP_ukey on maliciousIPReasons (ukey_maliciousIP, ukey) with fillfactor = 60
 	end
 
-	create table maliciousIPs (ipAddress varchar(100), minYMD dateTime, maxYMD dateTime, example1 varchar(8000), example2 varchar(8000), reason varchar(30))
+	-- add new detected addresses
+	insert into maliciousIPs (ipAddress, isMalicious, detectedCount)
+	select distinct a.ipAddress, 1, 1
+		from #maliciousIPs a
+		left outer join maliciousIPs b on a.ipAddress = b.ipAddress
+		where b.ipAddress is null
 
-	insert into maliciousIPs (ipAddress, minYMD, maxYMD, example1, example2, reason)
-	select ipAddress, minYMD, maxYMD, example1, example2, reason
-		from #maliciousIPs
+	update #maliciousIPs
+		set ukey_maliciousIP = b.ukey
+		from #maliciousIPs a
+		join maliciousIPs b on a.ipAddress = b.ipAddress
+
+	insert into maliciousIPReasons (ukey_maliciousIP, minYMD, maxYMD, example1, example2, reason)
+	select a.ukey_maliciousIP, a.minYMD, a.maxYMD, a.example1, a.example2, a.reason
+		from #maliciousIPs a
+		left outer join maliciousIPReasons b on a.ukey_maliciousIP = b.ukey_maliciousIP
+			and isnull(a.reason, '') = isnull(b.reason, '')
+			and isnull(a.minYMD, '') = isnull(b.minYMD, '')
+			and isnull(a.maxYMD, '') = isnull(b.maxYMD, '')
+			and isnull(a.example1, '') = isnull(b.example1, '')
+			and isnull(a.example2, '') = isnull(b.example2, '')
+		where b.ukey is null
+
+	update maliciousIPs
+		set lastMaliciousYMD = b.maxYMD
+		from maliciousIPs a
+		join (
+			select ukey_maliciousIP, max(maxYMD) as maxYMD
+				from maliciousIPReasons
+				group by ukey_maliciousIP
+			) b on a.ukey = b.ukey_maliciousIP
+		where a.lastMaliciousYMD <> b.maxYMD
+			or a.lastMaliciousYMD is null
+
+	-- ensure all are tagged with a FK to dm_clientIP
+	update maliciousIPs
+		set ukey_clientIP = b.ukey
+		from maliciousIPs a
+		join weblogs.dbo.dm_clientIP b (nolock) on a.ipAddress = b.clientIP
+		where a.ukey_clientIP is null
+
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- each time we flash the blocked list to the firewall, a rule refresh fires and traffic is dropped for a short period
+	-- we want to minimize how often this happens, so we'll restrict clearing of blocks to a specific window of time
+
+	if datepart(hour, getDate()) = 9
+		and datepart(minute, getDate()) between 1 and 15
+	begin
+		-- catch any which have dropped
+		-- but only unflag them if it's been at least a week in the doghouse
+		-- and only if they have not re-offended
+		-- select * from maliciousIPs where isMalicious = 0
+		update maliciousIPs
+			set isMalicious = 0, notMaliciousYMD = getDate()
+			-- select *
+			from maliciousIPs a
+			left outer join #maliciousIPs b on a.ipAddress = b.ipAddress
+			where b.ipAddress is null
+				and lastMaliciousYMD < dateadd(week, -1, getDate())
+				and isnull(detectedCount, 0) <= 1
+				and a.isMalicious = 1
+	end
+
+	-- if we've added something to the allow list, let it get unblocked
+	update maliciousIPs
+		set isMalicious = 0, notMaliciousYMD = getDate()
+		-- select *
+		from maliciousIPs a
+		where a.isMalicious = 1
+			and weblogs.dbo.fn_ipListMatch(weblogs.dbo.fn_ipToBinary(a.ipAddress), 'private,allow,search,ai,fetcher,monitoring') is not null
+
+
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+
+	-- catch any which have been reactivated
+	update maliciousIPs
+		set isMalicious = 1, detectedCount = detectedCount + 1, reactivatedYMD = getDate()
+		from maliciousIPs a
+		join #maliciousIPs b on a.ipAddress = b.ipAddress
+		where isnull(a.isMalicious, 0) = 0
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
 
 	update weblogs.dbo.dm_clientIP
 		set isBlocked = 1,
-			blockReason = b.reason,
+			blockReason = c.reason,
 			blockedDate = case when isnull(a.isBlocked, 0) = 0 then getDate() else isnull(a.blockedDate, getDate()) end,
-			lastBadDate = b.maxYMD
+			lastBadDate = c.maxYMD
+		-- select *
 		from weblogs.dbo.dm_clientIP a
 		join maliciousIPs b (nolock) on a.clientIP = b.ipAddress
+			and b.isMalicious = 1
+		join maliciousIPReasons c (nolock) on b.ukey = c.ukey_maliciousIP
+			and b.lastMaliciousYMD = c.maxYMD
+
+	update weblogs.dbo.dm_clientIP
+		set isBlocked = 0
+		-- select *
+		from weblogs.dbo.dm_clientIP a
+		left outer join maliciousIPs b (nolock) on a.ukey = b.ukey_clientIP
+			and b.isMalicious = 1
+		where a.isBlocked = 1
+			and b.ukey is null
+
+--select * from weblogs.dbo.v_fact_weblogs_all where ukey_clientIP = 12 and ymd >= '2026-10-16'
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
-	-- send alerts
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- send alerts - newly added
 
-	if object_id('maliciousIPs_old') is not null
+	declare @nRowCount int
+
+	set @nRowCount = (select count(*) from maliciousIPs (nolock) a where ymd >= @dRunStart)
+
+	if @nRowCount > 20
 	begin
-		declare @nRowCount int
+		set @cSubject = convert(varchar(20), @nRowCount) + ' IPs Blocked @ ' + convert(varchar(20), getDate(), 120)
+		set @cBody = ''
 
-		set @nRowCount = (
-			select count(*)
-				from maliciousIPs a (nolock)
-				left outer join maliciousIPs_old b (nolock) on a.ipAddress = b.ipAddress
-				where b.ipAddress is null
-			)
+		select @cBody = @cBody + a.ipAddress + '<br>'
+			from (
+				select top 1000 a.ipAddress
+					from maliciousIPs a (nolock)
+					where ymd >= @dRunStart
+					order by a.ipAddress
+				) a
 
-		if @nRowCount > 10
-		begin
-			set @cSubject = convert(varchar(20), @nRowCount) + ' IPs Blocked @ ' + convert(varchar(20), getDate(), 120)
-			set @cBody = ''
-
-			select @cBody = @cBody + a.ipAddress + '<br>'
-				from (
-					select top 1000 a.ipAddress
-						from maliciousIPs a (nolock)
-						left outer join maliciousIPs_old b (nolock) on a.ipAddress = b.ipAddress
-						where b.ipAddress is null
-						order by a.ipAddress
-					) a
-
-			insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message) values (@@servername, 3, @cSubject, left(@cBody, 8000))
-		end
-		else
-		begin
-			insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message)
-			select @@servername, 3,
-				'IP Blocked: ' + a.ipAddress,
-				'IP Blocked: ' + a.ipAddress + '<br>' +
-					'Min YMD: ' + convert(varchar(20), a.minYMD, 120) + '<br>' +
-					'Max YMD: ' + convert(varchar(20), a.maxYMD, 120) + '<br>' +
-					'Reason: ' + isnull(a.reason, '') + '<br>' +
-					'Example1: ' + isnull(a.example1, '') + '<br>' +
-					'Example2: ' + isnull(a.example2, '')
-				from maliciousIPs a (nolock)
-				left outer join maliciousIPs_old b (nolock) on a.ipAddress = b.ipAddress
-				where b.ipAddress is null
-		end
+		insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message) values (@@servername, 3, @cSubject, left(@cBody, 8000))
 	end
+	else
+	begin
+		insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message)
+		select @@servername, 3,
+			'IP Blocked: ' + a.ipAddress,
+			'IP Blocked: ' + a.ipAddress + '<br>' +
+				'Min YMD: ' + convert(varchar(20), b.minYMD, 120) + '<br>' +
+				'Max YMD: ' + convert(varchar(20), b.maxYMD, 120) + '<br>' +
+				'Reason: ' + isnull(b.reason, '') + '<br>' +
+				'Example1: ' + isnull(b.example1, '') + '<br>' +
+				'Example2: ' + isnull(b.example2, '')
+			from maliciousIPs a (nolock)
+			join maliciousIPReasons b (nolock) on a.ukey = b.ukey_maliciousIP
+				and b.maxYMD = a.lastMaliciousYMD
+			where a.ymd >= @dRunStart
+	end
+
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- send alerts - dropped, no longer malicious
+
+	set @nRowCount = (select count(*) from maliciousIPs (nolock) a where notMaliciousYMD >= @dRunStart and a.notMaliciousYMD is not null)
+
+	if @nRowCount > 20
+	begin
+		set @cSubject = convert(varchar(20), @nRowCount) + ' IPs UN-Blocked @ ' + convert(varchar(20), getDate(), 120)
+		set @cBody = ''
+
+		select @cBody = @cBody + a.ipAddress + '<br>'
+			from (
+				select top 1000 a.ipAddress
+					from maliciousIPs a (nolock)
+					where notMaliciousYMD >= @dRunStart
+						and a.notMaliciousYMD is not null
+					order by a.ipAddress
+				) a
+
+		insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message) values (@@servername, 3, @cSubject, left(@cBody, 8000))
+	end
+	else
+	begin
+		insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message)
+		select @@servername, 3,
+			'IP UN-Blocked: ' + a.ipAddress,
+			'IP UN-Blocked: ' + a.ipAddress + '<br>' +
+				'Min YMD: ' + convert(varchar(20), b.minYMD, 120) + '<br>' +
+				'Max YMD: ' + convert(varchar(20), b.maxYMD, 120) + '<br>' +
+				'Reason: ' + isnull(b.reason, '') + '<br>' +
+				'Example1: ' + isnull(b.example1, '') + '<br>' +
+				'Example2: ' + isnull(b.example2, '')
+			from maliciousIPs a (nolock)
+			join maliciousIPReasons b (nolock) on a.ukey = b.ukey_maliciousIP
+				and b.maxYMD = a.lastMaliciousYMD
+			where a.notMaliciousYMD >= @dRunStart
+				and a.notMaliciousYMD is not null
+	end
+
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- send alerts - reactivated, malicious again
+
+	set @nRowCount = (select count(*) from maliciousIPs (nolock) a where reactivatedYMD >= @dRunStart and a.reactivatedYMD is not null)
+
+	if @nRowCount > 20
+	begin
+		set @cSubject = convert(varchar(20), @nRowCount) + ' IPs RE-Blocked @ ' + convert(varchar(20), getDate(), 120)
+		set @cBody = ''
+
+		select @cBody = @cBody + a.ipAddress + '<br>'
+			from (
+				select top 1000 a.ipAddress
+					from maliciousIPs a (nolock)
+					where reactivatedYMD >= @dRunStart
+						and a.reactivatedYMD is not null
+					order by a.ipAddress
+				) a
+
+		insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message) values (@@servername, 3, @cSubject, left(@cBody, 8000))
+	end
+	else
+	begin
+		insert into notification.dbo.notificationLog_stage (serverName, severity, subject, message)
+		select @@servername, 3,
+			'IP RE-Blocked: ' + a.ipAddress,
+			'IP RE-Blocked: ' + a.ipAddress + '<br>' +
+				'Min YMD: ' + convert(varchar(20), b.minYMD, 120) + '<br>' +
+				'Max YMD: ' + convert(varchar(20), b.maxYMD, 120) + '<br>' +
+				'Reason: ' + isnull(b.reason, '') + '<br>' +
+				'Example1: ' + isnull(b.example1, '') + '<br>' +
+				'Example2: ' + isnull(b.example2, '')
+			from maliciousIPs a (nolock)
+			join maliciousIPReasons b (nolock) on a.ukey = b.ukey_maliciousIP
+				and b.maxYMD = a.lastMaliciousYMD
+			where a.reactivatedYMD >= @dRunStart
+				and a.reactivatedYMD is not null
+	end
+
 
 	-- select top 1000 * from notificationLog where subject like 'ip blocked%' order by ymd desc
 
@@ -573,4 +629,3 @@ begin
 --	select * from maliciousIPs where ipAddress in ('99.116.182.177', '97.81.66.55', '99.146.23.44', '172.11.249.190')
 
 end
-GO

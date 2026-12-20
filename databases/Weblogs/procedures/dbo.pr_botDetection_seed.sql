@@ -149,6 +149,20 @@ begin
 		('%Jorgee%', 'malicious', 'scanner', 'Jorgee', NULL, 90, NULL),
 		('%l9explore%', 'malicious', 'scanner', 'LeakIX', NULL, 90, NULL),
 		('%l9tcpid%', 'malicious', 'scanner', 'LeakIX', NULL, 90, NULL),
+		('%Burp%', 'malicious', 'scanner', 'Burp Suite', NULL, 90, NULL),
+		('%WhatWeb%', 'malicious', 'scanner', 'WhatWeb', NULL, 90, NULL),
+		('%Arachni%', 'malicious', 'scanner', 'Arachni', NULL, 90, NULL),
+		('%w3af%', 'malicious', 'scanner', 'w3af', NULL, 90, NULL),
+		('%Wapiti%', 'malicious', 'scanner', 'Wapiti', NULL, 90, NULL),
+		('%skipfish%', 'malicious', 'scanner', 'skipfish', NULL, 90, NULL),
+		('%feroxbuster%', 'malicious', 'scanner', 'feroxbuster', NULL, 90, NULL),
+		('%Havij%', 'malicious', 'scanner', 'Havij', NULL, 90, 'SQL injection tool'),
+		('%sqlninja%', 'malicious', 'scanner', 'sqlninja', NULL, 90, 'SQL injection tool'),
+		('%commix%', 'malicious', 'scanner', 'Commix', NULL, 90, 'Command injection tool'),
+		('%XSStrike%', 'malicious', 'scanner', 'XSStrike', NULL, 90, 'Cross-site scripting tool'),
+		('%Jaeles%', 'malicious', 'scanner', 'Jaeles', NULL, 90, NULL),
+		('Hello,[+ ]World%', 'malicious', 'scanner', 'Botnet probe', NULL, 90, 'IoT botnets probing with a placeholder user agent'),
+		('Hello[+ ]World%', 'malicious', 'scanner', 'Botnet probe', NULL, 90, 'IoT botnets probing with a placeholder user agent'),
 		-- internet research scanners: bots, not malicious by name alone
 		('%CensysInspect%', 'bot', 'scanner', 'Censys', NULL, 80, NULL),
 		('%Expanse%', 'bot', 'scanner', 'Palo Alto Expanse', NULL, 80, NULL),
@@ -325,9 +339,55 @@ begin
 		('%Windows[+ ]NT[+ ]5.%', 'bot', 'outdated', 'Windows XP', NULL, 20, 'No current browser runs on Windows XP'),
 		-- stops at "AppleWebKit/537.36": real browsers always go on to name themselves
 		('%AppleWebKit/[0-9][0-9][0-9].[0-9][0-9]', 'bot', 'generic', 'Truncated browser user agent', NULL, 30, 'Ends at AppleWebKit/'),
-		-- SQL injection in the user agent (also caught by pr_maintainIPBlockList)
+		-- attacks in the user agent itself: no real browser or legitimate bot sends any of these.
+		-- IIS logs write spaces as '+', so [+ ] stands for a space.
+		-- SQL injection
 		('''%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Starts with a quote'),
 		('%[+ ]union[+ ]%select%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'UNION ... SELECT'),
+		('%sleep(%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Time-based: SLEEP()'),
+		('%benchmark(%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Time-based: BENCHMARK()'),
+		('%waitfor[+ ]delay%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Time-based: WAITFOR DELAY'),
+		('%pg[_]sleep%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Time-based: pg_sleep'),
+		('%dbms[_]pipe%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Time-based: Oracle'),
+		('%xp[_]cmdshell%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'xp_cmdshell'),
+		('%information[_]schema%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Schema discovery'),
+		('%@@version%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Version discovery'),
+		('%extractvalue(%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Error-based'),
+		('%concat(0x%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'Error-based'),
+		('%[+ ]or[+ ]1=1%', 'malicious', 'scanner', 'SQL injection in the user agent', NULL, 95, 'OR 1=1'),
+		-- Log4Shell and other template injection: any ${ or {{ }} (and ${ URL-encoded)
+		('%${%', 'malicious', 'scanner', 'Log4Shell in the user agent', NULL, 95, '${jndi:...} and its disguises'),
+		('%[%]24[%]7b%', 'malicious', 'scanner', 'Log4Shell in the user agent', NULL, 95, '${ URL-encoded'),
+		('%{{%}}%', 'malicious', 'scanner', 'Template injection in the user agent', NULL, 95, '{{7*7}} probes'),
+		-- Shellshock and command injection
+		('%()[+ ]{%', 'malicious', 'scanner', 'Shellshock in the user agent', NULL, 95, '() { :;}; ...'),
+		('%/bin/sh%', 'malicious', 'scanner', 'Command injection in the user agent', NULL, 95, NULL),
+		('%/bin/bash%', 'malicious', 'scanner', 'Command injection in the user agent', NULL, 95, NULL),
+		('%cmd.exe%', 'malicious', 'scanner', 'Command injection in the user agent', NULL, 95, NULL),
+		('%$(%', 'malicious', 'scanner', 'Command injection in the user agent', NULL, 95, 'Shell command substitution'),
+		('%;wget[+ ]%', 'malicious', 'scanner', 'Command injection in the user agent', NULL, 95, 'Download and run'),
+		('%|wget[+ ]%', 'malicious', 'scanner', 'Command injection in the user agent', NULL, 95, 'Download and run'),
+		-- path traversal
+		('%../..%', 'malicious', 'scanner', 'Path traversal in the user agent', NULL, 95, NULL),
+		('%..\..%', 'malicious', 'scanner', 'Path traversal in the user agent', NULL, 95, NULL),
+		('%/etc/passwd%', 'malicious', 'scanner', 'Path traversal in the user agent', NULL, 95, NULL),
+		('%win.ini%', 'malicious', 'scanner', 'Path traversal in the user agent', NULL, 95, NULL),
+		-- PHP code injection
+		('%<?php%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, NULL),
+		('%base64[_]decode(%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, NULL),
+		('%eval(%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, NULL),
+		('%shell[_]exec(%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, NULL),
+		('%passthru(%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, NULL),
+		('%phpinfo(%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, NULL),
+		('%md5(%', 'malicious', 'scanner', 'Code injection in the user agent', NULL, 95, 'die(md5(...)) probes'),
+		-- cross-site scripting
+		('%<script%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
+		('%javascript:%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
+		('%onerror=%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
+		('%onload=%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
+		('%<svg%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
+		('%<iframe%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
+		('%alert(%', 'malicious', 'scanner', 'Cross-site scripting in the user agent', NULL, 95, NULL),
 		-- your own crawlers: bots, never malicious
 		('%ItchyCody%', 'allow', 'own', 'ItchyCody', NULL, 100, 'TTS crawler'),
 		-- people, whatever else matches

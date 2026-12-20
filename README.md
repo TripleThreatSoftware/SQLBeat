@@ -125,11 +125,16 @@ HTTPS. Settings are in `Notification..dm_settings` under `Bot Detection - ...`; 
 addresses to the allow list with `exec Weblogs..pr_ipList_addManual 'Allow list', '203.0.113.10'`.
 Existing installations: run `install/upgrades/2026-12-16 Bot detection.sql`.
 
-To see what a run would change before it changes anything, preview the two steps that flag and
-block: `exec Weblogs..pr_userAgents_reclassify @bPreview = 1` lists the user agents that would
-become malicious or bots, with the rule behind each, and
-`exec Notification..pr_maintainIPBlockList @bPreview = 1` lists the addresses that would be
-newly blocked, stay blocked, or leave the list.
+To see what a run would change before it changes anything, preview the user agent step:
+`exec Weblogs..pr_userAgents_reclassify @bPreview = 1` lists the user agents that would become
+malicious or bots, with the rule behind each.
+
+The block list keeps a history: `Notification..maliciousIPs` holds every address ever caught, with
+`isMalicious = 1` for the ones blocked now, and `maliciousIPReasons` the evidence behind each. Every
+change to the list makes a firewall reload its rules, so new attackers are blocked on any run but
+addresses are unblocked only from 9:01 to 9:15am, once clean and caught only once. Feed your firewall
+`select ipAddress from Notification..maliciousIPs where isMalicious = 1`. Existing installations:
+run `install/upgrades/2026-12-20 IP block list history.sql`.
 
 ## License
 
