@@ -1,4 +1,4 @@
-/****** Object:  StoredProcedure [dbo].[pr_importWeblogs]    Script Date: 12/17/2026 9:01:13 AM ******/
+/****** Object:  StoredProcedure [dbo].[pr_importWeblogs]    Script Date: 12/22/2026 8:56:27 AM ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -6,7 +6,7 @@ GO
 -- select * from dm_sources where sourcePath like '%w3svc34%' order by ukey desc
 -- select * from dm_sourceFiles where sourceFile like '%u_ex240628%'
 -- select top 100 * from dm_sourceFiles order by ukey desc
--- select top 100 * from fact_weblogs_stage_hist
+-- select top 100 * from fact_weblogs_stage_hist order by ukey desc
 --
 -- truncate table fact_weblogs_stage_hist
 -- exec pr_importWeblogs 1, 64
@@ -83,6 +83,7 @@ begin
 	create table #filesToImport (ukey int identity, dirString varchar(500), fileName varchar(500), directory varchar(500),
 		filePath varchar(500), fileDate dateTime, fileSize bigint)
 	create table #results (wideString varchar(8000))
+	create table #output (wideString varchar(8000))
 
 	create clustered index ix_tmp_filesToImport_ukey on #filesToImport (ukey) with fillfactor = 80
 
@@ -306,6 +307,7 @@ begin
 						-- and i'd like to copy it to a new file name and see if it'll open then
 
 						set @cSQLString = 'copy "' + @cModifiedFile + '" "' + @cModifiedFile + '_' + @cTimeStamp + '"'
+						insert into #output (widestring)
 						exec master..xp_cmdShell @cSQLString
 
 						set @cModifiedFile = @cModifiedFile + '_' + @cTimeStamp
@@ -861,6 +863,7 @@ begin
 					set @cSQLString = 'del "' + @cModifiedFile + '"'
 					print @cSQLString
 
+					insert into #output (widestring)
 					exec master..xp_cmdshell @cSQLString
 				end
 
@@ -875,6 +878,7 @@ begin
 				set @cSQLString = 'del "' + @cModifiedFile + '"'
 				print @cSQLString
 
+				insert into #output (widestring)
 				exec master..xp_cmdshell @cSQLString
 			end
 
@@ -883,6 +887,8 @@ begin
 			insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('Import complete', @nUkeySource, @cWebserver)
 
 			set @cSQLString = 'del "' + @cFormatFile + '"'
+			
+			insert into #output (widestring)
 			exec master..xp_cmdshell @cSQLString
 
 			--*********************************************************************************************************
@@ -1221,6 +1227,46 @@ begin
 			insert into notification.dbo.notificationLog_stage (servername, severity, subject, message) values (@@servername, 2, 'pr_importweblogs error adding to dm_userAgent for ' + @cWebserver + '/' + convert(varchar(20), @nUkeySource), @cThisMessage)
 		end catch
 
+		-- ***************************************************************************************************************************************************************************************************
+		-- ***************************************************************************************************************************************************************************************************
+		-- if ever we should have duplication in these dimension tables, this logic will prevent multiple duplicate rows from being added to fact_weblogs
+		-- ukey_clientIP bigint, ukey_useragent bigint, ukey_uristem bigint
+
+		if object_id('tempdb..#fact_weblogs_stage_prep') is not null
+			drop table #fact_weblogs_stage_prep
+
+		select *
+			into #fact_weblogs_stage_prep
+			from #fact_weblogs_stage
+			where isDate([date] + ' ' + [time]) = 1
+
+		alter table #fact_weblogs_stage_prep add ukey_clientIP bigint, ukey_useragent bigint, ukey_uristem bigint
+
+		update #fact_weblogs_stage_prep
+			set ukey_clientIP = b.ukey
+			from #fact_weblogs_stage_prep a
+			join dm_clientIP b (nolock) on isnull(a.clientIP, '') = b.clientIP
+
+		insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('ukey_clientIP set in fact_weblogs_stage (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+
+		update #fact_weblogs_stage_prep
+			set ukey_userAgent = b.ukey
+			from #fact_weblogs_stage_prep a
+			join dm_userAgent b (nolock) on isnull(a.userAgent, '') = b.userAgent
+
+		insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('ukey_userAgent set in fact_weblogs_stage (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+
+		update #fact_weblogs_stage_prep
+			set ukey_uriStem = b.ukey
+			from #fact_weblogs_stage_prep a
+			join dm_uriStem b (nolock) on isnull(a.uriStem, '') = b.uriStem
+
+		insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('ukey_uriStem set in fact_weblogs_stage (' + convert(varchar(20), @@rowcount) + ')', @nUkeySource, @cWebserver)
+
+		-- ***************************************************************************************************************************************************************************************************
+		-- ***************************************************************************************************************************************************************************************************
+
+
 		insert into fact_weblogs_stage_hist (stepName, ukey_source, webserver) values ('Adding to the fact table', @nUkeySource, @cWebserver)
 
 		begin try
@@ -1235,10 +1281,10 @@ begin
 				convert(dateTime, [date] + ' ' + [time]) as ymd,
 				b.ukey as ukey_sourceIP,
 				c.ukey as ukey_method,
-				d.ukey as ukey_uriStem,
+				a.ukey_uriStem,
 				a.queryString,
-				f.ukey as ukey_clientIP,
-				g.ukey as ukey_userAgent,
+				a.ukey_clientIP,
+				a.ukey_userAgent,
 				[requestStatus],[requestSubStatus],[win32Status],
 				left(a.referer, 1000),
 				a.siteName,
@@ -1248,13 +1294,13 @@ begin
 				a.c_ip_raw
 
 
-				FROM #fact_weblogs_stage a
+				FROM #fact_weblogs_stage_prep a
 				left outer join dm_sourceIP b (nolock) on isnull(a.sourceIP, '') = b.sourceIP
 				left outer join dm_method c (nolock) on isnull(a.method, '') = c.method
-				left outer join dm_uriStem d (nolock) on isnull(a.uriStem, '') = d.uriStem
-				left outer join dm_clientIP f (nolock) on isnull(a.clientIP, '') = f.clientIP
-				left outer join dm_userAgent g (nolock) on isnull(a.userAgent, '') = g.userAgent
-				where isDate([date] + ' ' + [time]) = 1
+				--left outer join dm_uriStem d (nolock) on isnull(a.uriStem, '') = d.uriStem
+				--left outer join dm_clientIP f (nolock) on isnull(a.clientIP, '') = f.clientIP
+				--left outer join dm_userAgent g (nolock) on isnull(a.userAgent, '') = g.userAgent
+				
 
 			if @@rowcount = 0
 			begin
@@ -1288,8 +1334,14 @@ begin
 	if object_id('tempdb..#results') is not null
 		drop table #results
 
+	if object_id('tempdb..#output') is not null
+		drop table #output
+
 	if object_id('tempdb..#fact_weblogs_stage') is not null
 		drop table #fact_weblogs_stage
+
+	if object_id('tempdb..#fact_weblogs_stage_prep') is not null
+		drop table #fact_weblogs_stage_prep
 
 	update dm_sources
 		set lastCheck = getDate()
