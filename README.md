@@ -116,7 +116,9 @@ ways, and kept current by the **Monitor - Weblogs - Bot Detection** job (daily, 
   Cloud, Azure, Oracle, DigitalOcean and Linode; and the free IPtoASN database for everything
   else. Datacenter addresses are not human. Addresses caught misbehaving
   (`pr_maintainIPBlockList`, every few minutes from **Monitor - Malicious activity**), including
-  anything claiming to be a verified bot from outside its operator's list, are blocked; verified
+  anything claiming to be a verified bot from outside its operator's list, requests carrying
+  attack code or traversal in the URL, repeated URLs rejected by HTTP.sys, and errors on four or
+  more of your sites within 30 minutes (a site scan), are blocked; verified
   bots never are, and the block list isn't changed at all while any of their lists is missing; residential and mobile ones are unblocked after 30 clean
   days, because those addresses pass to new people.
 

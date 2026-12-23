@@ -13,7 +13,10 @@ GO
 -- Evidence:
 --   malicious-agent  requests with a user agent marked malicious (dm_userAgent.isMalicious)
 --   sql-login        failed SQL Server logins in the error log
---   attack-request   requests for attack paths (.php, wp-, cgi-bin, ../ ...)
+--   attack-request   requests for attack paths (.php, wp-, cgi-bin, ../ ...), attack code in the
+--                    URL (HttpContext, System.Environment, WinSxS, web.config ...), backslash
+--                    traversal (..\), and repeated URLs rejected by HTTP.sys (400, win32 2148734208)
+--   site-scan        4xx responses on 4 or more different sites within 30 minutes
 --   impersonator     a user agent claiming a verifiable bot (Googlebot, Bingbot, GPTBot...)
 --                    from an address not on that operator's published list
 -- Addresses on the private, allow and verified bot lists (Weblogs.dbo.dm_ipListSource) are
@@ -190,6 +193,22 @@ begin
 					or charindex('action=', a.querystring) > 0
 					or charindex('username', a.querystring) > 0
 
+					-- backslash path traversal (IIS accepts both slashes)
+					or charindex('..\', a.querystring) > 0
+					or charindex('\..', a.querystring) > 0
+
+					-- ASP.NET / IIS attack code and system paths in the URL (NemesIIS and similar)
+					or c.uriStem like '%HttpContext%'
+					or c.uriStem like '%System.Environment%'
+					or c.uriStem like '%Response.Write%'
+					or c.uriStem like '%Shared+Sub%'
+					or c.uriStem like '%/Windows/%'
+					or c.uriStem like '%WinSxS%'
+					or c.uriStem like '%web.config%'
+					or c.uriStem like '%(S(%'
+					or c.uriStem like '%/.env%'
+					or c.uriStem like '%/.git/%'
+
 					or (
 						(a.requestStatus = '404' or a.requestStatus like '5%')
 						and (
@@ -201,6 +220,67 @@ begin
 				)
 		group by b.clientIP
 		order by max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) desc
+
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- URLs so malformed that HTTP.sys rejected them before IIS ran any code (status 400, win32 2148734208). One can
+	-- be a broken client; three or more from one address in a day is an attack tool. Last day only, for speed: an
+	-- address blocked here stays blocked, since unblocking needs a clean week.
+
+	if object_id('tempdb..#rejectedRequests') is not null
+		drop table #rejectedRequests
+
+	select
+		b.clientIP as ipAddress,
+		count(*) as numAttempts,
+		min(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as minYMD,
+		max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as maxYMD,
+		'HTTP.sys rejected ' + convert(varchar(20), count(*)) + ' URLs' as example1,
+		max(c.uriStem) as example2
+		into #rejectedRequests
+		from weblogs.dbo.v_fact_weblogs_all a (nolock)
+		join weblogs.dbo.dm_clientIP b (nolock) on a.ukey_clientIP = b.ukey
+		join weblogs.dbo.dm_uriStem c (nolock) on a.ukey_uriStem = c.ukey
+		where a.ymd >= dateadd(hour, -24 - @nWeblogTimeZoneHourOffset, getDate())
+			and a.requestStatus = '400'
+			and a.win32Status = '2148734208'
+		group by b.clientIP
+		having count(*) >= 3
+
+	-- ********************************************************************************************************************
+	-- ********************************************************************************************************************
+	-- site scanners: no real visitor gets errors on several of our sites within minutes. 4xx on 4 or more different
+	-- sites within one 30 minute window. Redirects (3xx) don't count. Last day only, as above.
+
+	if object_id('tempdb..#siteScanners') is not null
+		drop table #siteScanners
+
+	select
+		x.ipAddress,
+		sum(x.numErrors) as numAttempts,
+		min(x.minYMD) as minYMD,
+		max(x.maxYMD) as maxYMD,
+		'4xx on ' + convert(varchar(20), max(x.numSites)) + ' sites in 30 minutes' as example1,
+		max(x.exampleURI) as example2
+		into #siteScanners
+		from (
+			select
+				b.clientIP as ipAddress,
+				datediff(minute, '2000-01-01', a.ymd) / 30 as timeBucket,
+				count(distinct a.ukey_site) as numSites,
+				count(*) as numErrors,
+				min(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as minYMD,
+				max(dateadd(hour, @nWeblogTimeZoneHourOffset, a.ymd)) as maxYMD,
+				max(c.uriStem) as exampleURI
+				from weblogs.dbo.v_fact_weblogs_all a (nolock)
+				join weblogs.dbo.dm_clientIP b (nolock) on a.ukey_clientIP = b.ukey
+				join weblogs.dbo.dm_uriStem c (nolock) on a.ukey_uriStem = c.ukey
+				where a.ymd >= dateadd(hour, -24 - @nWeblogTimeZoneHourOffset, getDate())
+					and a.requestStatus like '4%'
+				group by b.clientIP, datediff(minute, '2000-01-01', a.ymd) / 30
+				having count(distinct a.ukey_site) >= 4
+			) x
+		group by x.ipAddress
 
 	-- ********************************************************************************************************************
 	-- ********************************************************************************************************************
@@ -257,7 +337,9 @@ begin
 			select 1 as n, 'impersonator' as reason, maxYMD from #impersonators where ipAddress = a.ipAddress
 			union all select 2, 'malicious-agent', maxYMD from #useragents where clientIP = a.ipAddress
 			union all select 3, 'attack-request', maxYMD from #maliciousRequests where ipAddress = a.ipAddress
-			union all select 4, 'sql-login', maxYMD from #hackattempts where ipAddress = a.ipAddress
+			union all select 4, 'site-scan', maxYMD from #siteScanners where ipAddress = a.ipAddress
+			union all select 5, 'attack-request', maxYMD from #rejectedRequests where ipAddress = a.ipAddress
+			union all select 6, 'sql-login', maxYMD from #hackattempts where ipAddress = a.ipAddress
 			) b order by b.maxYMD desc, b.n) as reason
 		from (
 			select ipAddress, minYMD, maxYMD, convert(varchar(8000), null) as example1, convert(varchar(8000), null) as example2
@@ -271,6 +353,12 @@ begin
 			union
 			select ipAddress, minYMD, maxYMD, example1, example2
 				from #impersonators
+			union
+			select ipAddress, minYMD, maxYMD, example1, example2
+				from #rejectedRequests
+			union
+			select ipAddress, minYMD, maxYMD, example1, example2
+				from #siteScanners
 			) a
 		where weblogs.dbo.fn_ipToBinary(ipAddress) is not null	-- IPv4 and IPv6
 		group by ipAddress
