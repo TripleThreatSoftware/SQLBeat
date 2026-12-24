@@ -208,6 +208,7 @@ begin
 					or c.uriStem like '%(S(%'
 					or c.uriStem like '%/.env%'
 					or c.uriStem like '%/.git/%'
+					or c.uriStem like '%/.../%'
 
 					or (
 						(a.requestStatus = '404' or a.requestStatus like '5%')
